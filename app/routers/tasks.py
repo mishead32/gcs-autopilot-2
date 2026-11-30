@@ -251,7 +251,7 @@ def _parse_day(raw: str):
 @router.get("/tasks", response_class=HTMLResponse)
 def task_list(request: Request, status: str = "pending", scope: str = "mine",
               date_from: str = "", date_to: str = "", source: str = "",
-              doer: str = "", branch: str = "", dept: str = "",
+              doer: str = "", branch: str = "", dept: str = "", fms: str = "",
               q: str = "", ref: str = "", basis: str = "", export: str = "",
               user: User = Depends(current_user), db: Session = Depends(get_db)):
     # Read the search text first: `q` is reused below as the query being
@@ -294,6 +294,12 @@ def task_list(request: Request, status: str = "pending", scope: str = "mine",
     doer_id = int(doer) if doer.strip().isdigit() else None
     branch_id = int(branch) if branch.strip().isdigit() else None
     dept_id = int(dept) if dept.strip().isdigit() else None
+    # One FMS (the whole flow, every step of every run) picked by name.
+    fms_id = int(fms) if fms.strip().isdigit() else None
+    if fms_id:
+        q = q.where(Task.flow_instance_id.in_(
+            select(FlowInstance.id).where(FlowInstance.org_id == user.org_id,
+                                          FlowInstance.flow_id == fms_id)))
     if doer_id:
         q = q.where(Task.doer_id == doer_id)
     if branch_id:
@@ -452,8 +458,18 @@ def task_list(request: Request, status: str = "pending", scope: str = "mine",
     depts = db.scalars(
         select(Department).where(Department.org_id == user.org_id)
         .order_by(Department.name)).all()
+    flows = db.scalars(
+        select(Flow).where(Flow.org_id == user.org_id)
+        .options(selectinload(Flow.branch) if hasattr(Flow, "branch") else
+                 selectinload(Flow.steps))
+        .order_by(Flow.name)).all()
+    bname = {b.id: b.name for b in branches}
+    fms_choices = sorted(
+        ((f.id, f.name + (f" — {bname[f.branch_id]}" if f.branch_id in bname else ""))
+         for f in flows), key=lambda x: x[1].lower())
 
     return templates.TemplateResponse(request, "tasks.html", {
+        "fms_choices": fms_choices, "fms_id": fms_id,
         "user": user, "tasks": tasks, "total": total,
         "capped": total > len(tasks),
         "status": status, "scope": scope,

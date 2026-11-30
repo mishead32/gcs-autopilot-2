@@ -17315,5 +17315,24 @@ check("check now works", _ck2.status_code == 303)
 with _slQ() as _d:
     _o = _d.get(_OgQ, _o_id); _o.todo_on = False; _d.commit()
 
+
+print("\n== tasks: FMS filter ==")
+from app.models import Flow as _FlF, FlowInstance as _FiF, Task as _TkF
+from app.db import SessionLocal
+from sqlalchemy import select, func
+with SessionLocal() as _d:
+    _fl = _d.scalars(select(_FlF).join(_FiF, _FiF.flow_id == _FlF.id)).first()
+    _fid, _fname = (_fl.id, _fl.name) if _fl else (None, "")
+    _n = _d.scalar(select(func.count()).select_from(_TkF).where(_TkF.flow_instance_id.in_(
+        select(_FiF.id).where(_FiF.flow_id == _fid)))) if _fid else 0
+_pg = admin.get("/tasks?scope=all&status=all")
+check("the Tasks filter has an FMS dropdown", 'name="fms"' in _pg.text and "All FMS" in _pg.text)
+if _fid:
+    check("the dropdown lists the FMS by name", _fname in _pg.text)
+    _r = admin.get(f"/tasks?scope=all&status=all&fms={_fid}")
+    check("picking an FMS shows only its steps", _r.status_code == 200 and f"{_n} task(s)" in _r.text, _n)
+    check("the pick stays selected", f'value="{_fid}" selected' in _r.text)
+    check("and it is kept in the Excel link", f"fms={_fid}" in _r.text)
+check("a junk FMS value is ignored", admin.get("/tasks?scope=all&status=all&fms=abc").status_code == 200)
 print("\n" + ("ALL CHECKS PASSED" if not FAIL else f"{len(FAIL)} FAILED: {FAIL}"))
 sys.exit(1 if FAIL else 0)
