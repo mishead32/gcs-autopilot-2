@@ -249,7 +249,7 @@
       .catch(function(){});
   }
 
-  setInterval(tick, 20000);
+  setInterval(function(){ if (!document.hidden) tick(); }, 90000);
 
   // Doer dropdown follows the branch: picking a branch hides doers who
   // don't belong to it, and clears the selection if it no longer applies.

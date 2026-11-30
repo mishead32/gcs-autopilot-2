@@ -333,6 +333,7 @@
 (function(){
   function set(sel, v){ var e = document.querySelector(sel); if (e) e.textContent = v; }
   setInterval(function(){
+    if (document.hidden) return;   // background tab: spend no bandwidth
     // Refresh the SAME window the page is showing. Asking for 30 days here
     // would make the panel flick back to a different score every few
     // seconds while the heading still said "this week".
@@ -352,7 +353,7 @@
         set('#netBig', d.score);
         set('#scoreBig', d.score);
       }).catch(function(){});
-  }, 30000);
+  }, 120000);
 })();
 </script>
 {% endblock %}
