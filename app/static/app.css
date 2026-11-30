@@ -1684,3 +1684,12 @@ h3.runinfo-h{margin:14px 0 4px;font-size:13px;color:var(--muted);
 .filters:has(.datefmt),.daterange:has(.datefmt){padding-bottom:44px}
 /* the orange warning is the second note under a box: one line lower */
 .filters .datefmt.advice,.daterange .datefmt.advice{top:calc(100% + 18px)}
+
+/* Our own dd/mm/yyyy date box — see datefmt.js. The real date input is kept
+   but invisible, so the form still posts the ISO value it always did. */
+.dbx{position:relative;display:block}
+.dbx>input[type=text]{width:100%;padding-right:34px}
+.dbx-btn{position:absolute;right:6px;top:50%;transform:translateY(-50%);
+  border:0;background:none;cursor:pointer;font-size:15px;line-height:1;padding:2px}
+.dbx-native{position:absolute;left:0;bottom:0;width:100%;height:0;opacity:0;
+  border:0;padding:0;margin:0;pointer-events:none}
