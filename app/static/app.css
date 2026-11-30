@@ -1682,3 +1682,5 @@ h3.runinfo-h{margin:14px 0 4px;font-size:13px;color:var(--muted);
 .filters .datefmt,.daterange .datefmt{position:absolute;left:0;top:100%;
   margin-top:3px;white-space:nowrap}
 .filters:has(.datefmt),.daterange:has(.datefmt){padding-bottom:44px}
+/* the orange warning is the second note under a box: one line lower */
+.filters .datefmt.advice,.daterange .datefmt.advice{top:calc(100% + 18px)}
