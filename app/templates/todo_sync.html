@@ -6,7 +6,22 @@
     <div class="m">When a Delegation task or an FMS run in column <strong>I</strong> is
       completed here, its proof link is pasted in column <strong>K</strong> and the row
       (B to K) turns dark green. Blank rows are skipped; nothing above the first row is read.</div></div>
-  <form method="post" action="/todo-sync/check"><button class="btn">Check now</button></form>
+  <div style="display:flex;gap:8px">
+    <form method="post" action="/todo-sync/preview"><button class="btn ghost"
+      title="Reads the sheet and shows what would change. Writes nothing.">Preview (writes nothing)</button></form>
+    <form method="post" action="/todo-sync/check" onsubmit="return confirm('This will write to the live To-Do sheet: proof links in column K and green colour on finished rows. Continue?')"><button class="btn">Check now</button></form>
+  </div>
+</div>
+
+<div class="card" style="margin-bottom:14px;border-left:4px solid var(--ok)">
+  <strong>What this can and cannot touch in the sheet</strong>
+  <ul class="m" style="margin:8px 0 0;padding-left:18px;line-height:1.7">
+    <li>It only <strong>reads</strong> columns I to K, from the first row below, and only that one tab.</li>
+    <li>It only <strong>writes</strong> two things: a link in column K (and only where K is empty) and a green colour on B to K of a finished row.</li>
+    <li>It never deletes, inserts, sorts or clears anything, never edits other columns, and never overwrites a link someone already put in K.</li>
+    <li>Just before writing it reads again; if a row moved or someone just typed in it, that row is skipped for now.</li>
+    <li>If anything is ever wrong: in Google Sheets use <strong>File → Version history → See version history</strong> to go back to any earlier moment.</li>
+  </ul>
 </div>
 
 <div class="card" style="margin-bottom:14px">
@@ -42,6 +57,20 @@
     <div class="acts"><button class="btn">Save</button></div>
   </form>
 </details>
+{% endif %}
+
+{% if note.get('preview') is not none and note.get('preview_n') is not none %}
+<div class="card" style="margin-bottom:14px;border-left:4px solid var(--warn)">
+  <strong>Preview — nothing was written</strong>
+  <span class="m">({{ note.get('preview_n', 0) }} row(s) would turn green)</span>
+  <table class="tbl" style="margin-top:8px">
+    <tr><th>Sheet row</th><th>ID(s)</th><th>Would paste in K</th></tr>
+    {% for w in note.get('preview') %}
+    <tr><td>{{ w.row }}</td><td>{{ w.refs }}</td>
+      <td class="m">{{ 'K already has something — left as it is' if w.keeps_k else (w.k or 'No attachment') }}</td></tr>
+    {% else %}<tr><td colspan="3" class="m">Nothing to change.</td></tr>{% endfor %}
+  </table>
+</div>
 {% endif %}
 
 {% if note.get('waiting') %}

@@ -21,7 +21,8 @@
 
 
 {% macro filter_bar(f, basis='', show_branch=true, show_doer=true,
-                    show_priority=true, show_search=true, show_basis=true) %}
+                    show_priority=true, show_search=true, show_basis=true,
+                    basis_choices=None) %}
 <form method="get" action="{{ f.path }}" class="card filterbar">
   {% for k, v in f.hidden.items() %}
   <input type="hidden" name="{{ k }}" value="{{ v }}">
@@ -44,7 +45,7 @@
     <div class="fb-f">
       <label>Dates filter on</label>
       <select name="basis">
-        {% for k, label in BASIS_CHOICES %}
+        {% for k, label in (basis_choices or BASIS_CHOICES) %}
         <option value="{{ k }}" {{ 'selected' if f.basis == k }}>{{ label }}</option>
         {% endfor %}
       </select>

@@ -44,6 +44,7 @@ DEFAULT_TAB = "Weekly/Today's Scheduling"
 DEFAULT_FROM = 59554
 DEFAULT_TIMES = "12:00,17:00"      # when it looks at the sheet, every day
 MAX_PER_PASS = 150
+DEFAULT_FROM_FLOOR = 2
 
 #: The dark green the sheet already uses on finished rows (#6AA84F).
 GREEN = {"red": 0.41568628, "green": 0.65882355, "blue": 0.30980393}
@@ -123,7 +124,15 @@ def fetch(sheet_id: str, tab: str, first_row: int) -> list[tuple[int, str, str]]
 
 
 def write(sheet_id: str, tab: str, updates: list[tuple[int, str | None]]) -> None:
-    """Write K (where given) and colour B:K for each row. Replaced in tests."""
+    """Write K (where given) and colour B:K for each row. Replaced in tests.
+
+    This is the ONLY place the sheet is ever written to, and it can do two
+    things only: put text in a K cell and colour B:K of a row. It cannot
+    delete, insert, sort or clear anything. The guard below refuses rows
+    above the starting row outright."""
+    first = min((r for r, _ in updates), default=0)
+    if updates and (first < 2 or any(r < DEFAULT_FROM_FLOOR for r, _ in updates)):
+        raise ValueError("refusing to write above the first allowed row")
     book = _client().open_by_key(sheet_id)
     ws = book.worksheet(tab)
     values = [{"range": f"K{row}", "values": [[text]]}
@@ -195,8 +204,11 @@ def _k_text(found: list[tuple[str, list[str]]]) -> str:
 
 
 # --------------------------------------------------------------- running ---
-def run(db: Session, org: Organization) -> dict:
-    """One pass. Never raises; says what happened."""
+def run(db: Session, org: Organization, dry: bool = False) -> dict:
+    """One pass. Never raises; says what happened.
+
+    dry=True is a preview: it reads and decides, then stops. Nothing is
+    written to the sheet and nothing is remembered."""
     cfg = settings(org)
     out = {"ok": False, "marked": 0, "waiting": 0, "why": ""}
     if not enabled():
@@ -242,6 +254,43 @@ def run(db: Session, org: Organization) -> dict:
         if len(todo) >= MAX_PER_PASS:
             break
 
+    if dry:
+        org.todo_error = None
+        org.todo_note = json.dumps({
+            "preview": [{"row": r, "refs": ", ".join(refs),
+                         "k": (k if k is not None else "")[:200],
+                         "keeps_k": k is None} for r, _, refs, k in todo[:60]],
+            "preview_n": len(todo), "waiting": waiting[:40],
+            "waiting_n": len(waiting)})
+        db.commit()
+        out.update(ok=True, marked=0, waiting=len(waiting), preview=len(todo))
+        return out
+
+    if todo:
+        # Look again, just before writing. Between the first read and now a
+        # person may have typed in K, changed an ID, or inserted a row above
+        # (which shifts every row number). Anything that no longer matches
+        # exactly what was decided on is left alone this time and picked up
+        # on the next pass. Better a row one pass late than a wrong cell.
+        try:
+            fresh = {r: (i, k) for r, i, k in
+                     fetch(cfg["sheet"], cfg["tab"], cfg["from_row"])}
+        except Exception as exc:                      # noqa: BLE001
+            out["why"] = _explain(exc, cfg)
+            org.todo_error = out["why"]
+            org.todo_read_at = clock.now()
+            db.commit()
+            return out
+        safe = []
+        for row_no, cell_i, refs, k in todo:
+            now_i, now_k = fresh.get(row_no, (None, None))
+            if (now_i or "").strip() != cell_i:
+                continue                              # the row moved or changed
+            if k is not None and (now_k or "").strip():
+                continue                              # somebody just filled K
+            safe.append((row_no, cell_i, refs, k))
+        out["held_back"] = len(todo) - len(safe)
+        todo = safe
     if todo:
         try:
             write(cfg["sheet"], cfg["tab"], [(r, k) for r, _, _, k in todo])

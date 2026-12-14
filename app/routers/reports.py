@@ -118,6 +118,9 @@ class Filters:
     # report quietly answering a different question is worse than making
     # somebody pick.
     basis: str = "due_at"
+    # A report with its own set of dates (the escalation report) names them
+    # here; None means the usual planned / completion / assigned.
+    labels: dict | None = None
 
     branches: list = field(default_factory=list)
     doers: list = field(default_factory=list)
@@ -198,7 +201,7 @@ class Filters:
         if self.q:
             bits.append(f'matching "{self.q}"')
         if self.date_from or self.date_to:
-            bits.append(f"on {BASIS_LABELS.get(self.basis, 'planned date').lower()}")
+            bits.append(f"on {(self.labels or BASIS_LABELS).get(self.basis, 'planned date').lower()}")
         return " · ".join(bits)
 
 
@@ -336,6 +339,11 @@ REPORT_CARDS = [
      "title": "7 · FMS working status",
      "desc": "Which FMS are not working: no first entry for some days and "
              "steps overdue but not marked — the report emailed each morning."},
+    {"key": "escalations", "url": "/reports/escalations",
+     "title": "8 · Escalations",
+     "desc": "How many tasks were escalated and how many of them have since "
+             "been completed — by planned, assigned or escalation date, "
+             "company and employee."},
 ]
 
 
@@ -939,3 +947,180 @@ def _score_columns(board, who: str):
              lambda r, i=i: r["card"].source_list[i].completed),
         ]
     return cols
+
+
+# ======================================= 8 · escalations created / resolved ===
+# What an escalation is worth is whether the task it was about got done.
+# So the page counts two things only: tasks that were escalated (at least
+# one rung of the ladder was raised for them) and, of those, how many are
+# now finished — completed, or submitted and waiting on an auditor, the same
+# meaning "completed" has in every other report.
+#
+# The window is applied to one date at a time, chosen by the person:
+#   planned    — the task's planned (due) date
+#   assigned   — when the task was given to the doer
+#   escalation — when the FIRST rung was raised for the task
+# A task is counted once however many rungs it climbed; the number of
+# messages sent is shown beside it, not instead of it.
+ESC_BASIS = [
+    ("due_at", "Planned date"),
+    ("created_at", "Assigned date"),
+    ("escalated_on", "Escalation date"),
+]
+ESC_LABELS = dict(ESC_BASIS)
+
+
+@dataclass
+class EscRow:
+    task: Task
+    first: date            # first rung raised
+    last: date
+    top_level: int
+    messages: int
+    finished_at: datetime | None
+
+    @property
+    def resolved(self) -> bool:
+        return self.task.status in FINISHED_STATES
+
+    @property
+    def cancelled(self) -> bool:
+        return self.task.status == TaskStatus.CANCELLED
+
+    @property
+    def state(self) -> str:
+        if self.resolved:
+            return "Resolved"
+        if self.cancelled:
+            return "Cancelled"
+        return "Still open"
+
+    @property
+    def days_to_resolve(self) -> int | None:
+        if not (self.resolved and self.finished_at):
+            return None
+        return max(0, (self.finished_at.date() - self.first).days)
+
+
+def escalation_rows(db: Session, user: User, f: Filters) -> list[EscRow]:
+    """Every escalated task the viewer may see, inside the window."""
+    from ..models import Escalation
+
+    q = _apply_common(_scoped(user, select(Task)), f)
+    ids_q = q.join(Escalation, Escalation.task_id == Task.id).where(
+        Escalation.level >= 1).with_only_columns(Task.id).distinct()
+    ids = set(db.scalars(ids_q).all())
+    if not ids:
+        return []
+    tasks = {t.id: t for t in db.scalars(
+        select(Task).where(Task.id.in_(ids))
+        .options(selectinload(Task.doer), selectinload(Task.branch))).all()}
+    by_task: dict[int, list] = {}
+    for e in db.scalars(select(Escalation).where(
+            Escalation.task_id.in_(ids), Escalation.level >= 1)).all():
+        by_task.setdefault(e.task_id, []).append(e)
+
+    out = []
+    for tid, t in tasks.items():
+        es = by_task.get(tid, [])
+        if not es:
+            continue
+        first = min(e.day for e in es)
+        row = EscRow(t, first, max(e.day for e in es),
+                     max(e.level for e in es), len(es),
+                     t.closed_at or t.submitted_at)
+        if f.date_from or f.date_to:
+            if f.basis == "escalated_on":
+                when = datetime.combine(first, datetime.min.time())
+            else:
+                when = getattr(t, f.basis)
+            if when is None:
+                continue
+            if f.date_from and when < datetime.combine(f.date_from, datetime.min.time()):
+                continue
+            if f.date_to and when > datetime.combine(f.date_to, datetime.max.time()):
+                continue
+        out.append(row)
+    out.sort(key=lambda r: (r.first, r.task.id), reverse=True)
+    return out
+
+
+def esc_summary(rows: list[EscRow], key) -> list[tuple]:
+    """(name, escalated, resolved, still open, cancelled, rate) per group."""
+    groups: dict[str, list[EscRow]] = {}
+    for r in rows:
+        groups.setdefault(key(r), []).append(r)
+    out = []
+    for name, lines in groups.items():
+        n = len(lines)
+        res = sum(1 for r in lines if r.resolved)
+        can = sum(1 for r in lines if r.cancelled)
+        out.append((name, n, res, n - res - can, can,
+                    round(res / n * 100, 1) if n else 0.0))
+    return sorted(out, key=lambda g: (-g[1], g[0].lower()))
+
+
+@router.get("/reports/escalations", response_class=HTMLResponse)
+def escalation_report(request: Request, date_from: str = "", date_to: str = "",
+                      branch: str = "", doer: str = "", basis: str = "",
+                      export: str = "",
+                      user: User = Depends(current_user),
+                      db: Session = Depends(get_db)):
+    f = build_filters(db, user, "/reports/escalations", date_from, date_to,
+                      branch, doer)
+    f.basis = basis if basis in ESC_LABELS else "escalated_on"
+    f.labels = ESC_LABELS
+    rows = escalation_rows(db, user, f)
+
+    n = len(rows)
+    resolved = sum(1 for r in rows if r.resolved)
+    cancelled = sum(1 for r in rows if r.cancelled)
+    still_open = n - resolved - cancelled
+    rate = round(resolved / n * 100, 1) if n else 0.0
+    done_days = [r.days_to_resolve for r in rows if r.days_to_resolve is not None]
+    avg_days = round(sum(done_days) / len(done_days), 1) if done_days else None
+    messages = sum(r.messages for r in rows)
+    by_company = esc_summary(rows, lambda r: r.task.branch.name if r.task.branch else "—")
+    by_doer = esc_summary(rows, lambda r: r.task.doer.name)
+
+    if xlsx.wants(export):
+        cols = [
+            ("Task ID", lambda r: r.task.ref or r.task.id),
+            ("Task", lambda r: r.task.title),
+            ("Company", lambda r: r.task.branch.name if r.task.branch else ""),
+            ("Employee", lambda r: r.task.doer.name),
+            ("Assigned date", lambda r: r.task.created_at.date()),
+            ("Planned date", lambda r: r.task.due_at.date()),
+            ("First escalated on", lambda r: r.first),
+            ("Highest level", lambda r: f"L{r.top_level}"),
+            ("Escalation messages", lambda r: r.messages),
+            ("Status", lambda r: r.state),
+            ("Completed on", lambda r: r.finished_at.date()
+                if r.resolved and r.finished_at else None),
+            ("Days from escalation to completion",
+             lambda r: r.days_to_resolve),
+        ]
+        grp = [("Name", lambda g: g[0]), ("Escalated", lambda g: g[1]),
+               ("Resolved (completed)", lambda g: g[2]),
+               ("Still open", lambda g: g[3]), ("Cancelled", lambda g: g[4]),
+               ("Resolved %", lambda g: g[5])]
+        note = f.summary + " · date basis: " + ESC_LABELS[f.basis]
+        total = [("Tasks escalated", n), ("Resolved (completed)", resolved),
+                 ("Still open", still_open), ("Cancelled", cancelled),
+                 ("Resolved %", f"{rate}%"),
+                 ("Escalation messages sent", messages)]
+        return xlsx.book("escalations-created-vs-resolved", [
+            ("Escalated tasks", cols, rows, note),
+            ("By company", grp, by_company, note),
+            ("By employee", grp, by_doer, note),
+            ("Totals", [("Figure", lambda r: r[0]), ("Value", lambda r: r[1])],
+             total, note),
+        ])
+
+    return templates.TemplateResponse(request, "report_escalations.html", {
+        "user": user, "f": f, "rows": rows, "n": n, "resolved": resolved,
+        "still_open": still_open, "cancelled": cancelled, "rate": rate,
+        "avg_days": avg_days, "messages": messages,
+        "by_company": by_company, "by_doer": by_doer,
+        "basis_choices": ESC_BASIS,
+    })

@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% from "_filters.html" import filter_bar, date_presets, scope_note %}
+{% from "_export.html" import excel_btn %}
+{% block title %}Escalations report · {{ APP_NAME }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Escalations — created &amp; resolved</h1>
+    <p class="sub">A task counts once, however many levels it climbed.
+      <strong>Resolved</strong> means the escalated task has since been
+      completed (or submitted for audit).</p>
+  </div>
+  <div>
+    {{ excel_btn(f.url(export='xlsx'),
+                 title='Download this report as Excel — the tasks, by company, by employee and the totals') }}
+    <a class="btn ghost" href="/reports">← All reports</a>
+  </div>
+</div>
+
+{{ scope_note(user) }}
+{{ date_presets(f) }}
+{{ filter_bar(f, show_search=false, show_priority=false,
+              basis_choices=basis_choices) }}
+
+<div class="grid g3">
+  <div class="kpi warn"><div class="n">{{ n }}</div>
+    <div class="l">Escalations created</div>
+    <div class="m">tasks escalated · {{ messages }} escalation message(s)</div></div>
+  <div class="kpi ok"><div class="n">{{ resolved }}</div>
+    <div class="l">Resolved</div>
+    <div class="m">escalated task since completed</div></div>
+  <div class="kpi bad"><div class="n">{{ still_open }}</div>
+    <div class="l">Still open</div>
+    <div class="m">{{ cancelled }} cancelled</div></div>
+  <div class="kpi total"><div class="n">{{ rate }}%</div>
+    <div class="l">Resolved</div>
+    <div class="m">{% if avg_days is not none %}on average {{ avg_days }} day(s) after the first escalation{% else %}nothing resolved yet{% endif %}</div></div>
+</div>
+
+{% if rows %}
+<h2>By company</h2>
+<div class="table-wrap"><table>
+  <tr><th>Company</th><th>Escalated</th><th>Resolved</th><th>Still open</th><th>Cancelled</th><th>Resolved %</th></tr>
+  {% for g in by_company %}
+  <tr><td><strong>{{ g[0] }}</strong></td><td>{{ g[1] }}</td><td>{{ g[2] }}</td>
+      <td class="{{ 'overdue' if g[3] }}">{{ g[3] }}</td><td>{{ g[4] }}</td><td>{{ g[5] }}%</td></tr>
+  {% endfor %}
+</table></div>
+
+<h2>By employee</h2>
+<div class="table-wrap"><table>
+  <tr><th>Employee</th><th>Escalated</th><th>Resolved</th><th>Still open</th><th>Cancelled</th><th>Resolved %</th></tr>
+  {% for g in by_doer %}
+  <tr><td><strong>{{ g[0] }}</strong></td><td>{{ g[1] }}</td><td>{{ g[2] }}</td>
+      <td class="{{ 'overdue' if g[3] }}">{{ g[3] }}</td><td>{{ g[4] }}</td><td>{{ g[5] }}%</td></tr>
+  {% endfor %}
+</table></div>
+
+<h2>Every escalated task</h2>
+<div class="table-wrap"><table>
+  <tr><th>Task</th><th>Company</th><th>Employee</th><th>Assigned</th><th>Planned</th>
+      <th>First escalated</th><th>Highest</th><th>Messages</th><th>Status</th><th>Completed on</th></tr>
+  {% for r in rows %}
+  <tr>
+    <td><a href="/tasks/{{ r.task.id }}"><strong>{{ r.task.ref or r.task.id }}</strong></a><br>
+        <span class="m">{{ r.task.title }}</span></td>
+    <td>{{ r.task.branch.name if r.task.branch else '—' }}</td>
+    <td>{{ r.task.doer.name }}</td>
+    <td>{{ r.task.created_at|dt('%d/%m/%Y') }}</td>
+    <td>{{ r.task.due_at|dt('%d/%m/%Y') }}</td>
+    <td>{{ r.first|dt('%d/%m/%Y') }}</td>
+    <td>L{{ r.top_level }}</td>
+    <td>{{ r.messages }}</td>
+    <td class="{{ 'overdue' if r.state == 'Still open' }}"><strong>{{ r.state }}</strong></td>
+    <td>{% if r.resolved and r.finished_at %}{{ r.finished_at|dt('%d/%m/%Y') }}
+        <span class="m">({{ r.days_to_resolve }} d)</span>{% else %}—{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table></div>
+{% else %}
+<div class="empty">No escalated tasks match these filters.</div>
+{% endif %}
+{% endblock %}

@@ -17316,6 +17316,77 @@ with _slQ() as _d:
     _o = _d.get(_OgQ, _o_id); _o.todo_on = False; _d.commit()
 
 
+print("\n== To-Do sheet: safeguards ==")
+_ROWS.append((59570, _refs["done"], ""))
+_nc = len(_calls)
+with _slQ() as _d:
+    _o = _d.get(_OgQ, _o_id)
+    _pv = _ts.run(_d, _o, dry=True)
+    _marked70 = _d.scalar(_SEL(_TmW2).where(_TmW2.row_no == 59570))
+    _pn = _ts.note(_d.get(_OgQ, _o_id))
+check("a preview succeeds and says what it would do", _pv["ok"] and _pv.get("preview", 0) >= 1, _pv)
+check("a preview writes NOTHING to the sheet", len(_calls) == _nc, len(_calls) - _nc)
+check("and remembers nothing", _marked70 is None)
+check("the preview lists the row", any(x["row"] == 59570 for x in _pn.get("preview", [])), _pn.get("preview"))
+
+# somebody types in K between the first read and the write -> that row is held back
+_seen = {"n": 0}
+def _racy(sid, tab, first):
+    _seen["n"] += 1
+    rows = list(_ROWS)
+    if _seen["n"] >= 2:
+        rows = [(r, i, ("https://typed.by/hand" if r == 59570 else k)) for r, i, k in rows]
+    return rows
+_ts.fetch = _racy
+with _slQ() as _d:
+    _o = _d.get(_OgQ, _o_id)
+    _hb = _ts.run(_d, _o)
+    _m70 = _d.scalar(_SEL(_TmW2).where(_TmW2.row_no == 59570))
+check("K filled in the meantime: the row is not written", not any(r == 59570 for c in _calls[_nc:] for r, _k in c), _calls[_nc:])
+check("and not remembered, so it is retried", _m70 is None and _hb.get("held_back", 0) >= 1, _hb)
+
+# a row inserted above shifts the ID in that row number -> held back
+_seen["n"] = 0
+def _shifted(sid, tab, first):
+    _seen["n"] += 1
+    rows = list(_ROWS)
+    if _seen["n"] >= 2:
+        rows = [(r, ("DEL-0000" if r == 59570 else i), k) for r, i, k in rows]
+    return rows
+_ts.fetch = _shifted
+with _slQ() as _d:
+    _o = _d.get(_OgQ, _o_id)
+    _ts.run(_d, _o)
+check("the row changed under it: not written", not any(r == 59570 for c in _calls[_nc:] for r, _k in c), _calls[_nc:])
+
+# quiet sheet: it goes through
+_ts.fetch = lambda sid, tab, first: list(_ROWS)
+with _slQ() as _d:
+    _o = _d.get(_OgQ, _o_id)
+    _ts.run(_d, _o)
+    _m70 = _d.scalar(_SEL(_TmW2).where(_TmW2.row_no == 59570))
+check("a quiet sheet: the row is written and remembered",
+      any(r == 59570 for c in _calls[_nc:] for r, _k in c) and _m70 is not None)
+
+# the writer refuses anything above the first allowed row
+_real_write = _ts.write
+try:
+    import importlib; importlib.reload(_ts)
+    try:
+        _ts.write("x", "y", [(1, "z")]); _refused = False
+    except ValueError:
+        _refused = True
+except Exception:
+    _refused = True
+check("the writer refuses a row above the allowed start", _refused)
+_pg = admin.get("/todo-sync")
+check("the page has a Preview button and says what it touches",
+      "Preview (writes nothing)" in _pg.text and "never deletes" in _pg.text)
+_pr = admin.post("/todo-sync/preview", follow_redirects=False)
+check("the preview button works", _pr.status_code == 303, _pr.status_code)
+with _slQ() as _d:
+    _o = _d.get(_OgQ, _o_id); _o.todo_on = False; _d.commit()
+
 print("\n== tasks: FMS filter ==")
 from app.models import Flow as _FlF, FlowInstance as _FiF, Task as _TkF
 from app.db import SessionLocal
@@ -17334,5 +17405,74 @@ if _fid:
     check("the pick stays selected", f'value="{_fid}" selected' in _r.text)
     check("and it is kept in the Excel link", f"fms={_fid}" in _r.text)
 check("a junk FMS value is ignored", admin.get("/tasks?scope=all&status=all&fms=abc").status_code == 200)
+print("\n== reports: escalations created vs resolved ==")
+from datetime import datetime as _dtE, date as _dE
+from app.models import Task as _TE, TaskStatus as _TSE, Escalation as _EE, User as _UE
+with SessionLocal() as _d:
+    _used = set(_d.scalars(select(_EE.task_id)).all())
+    _pool = [t for t in _d.scalars(select(_TE).where(_TE.branch_id.is_not(None))).all()
+             if t.id not in _used and t.ref]
+    _t1, _t2, _t3 = _pool[0], _pool[1], _pool[2]
+    _t1.status = _TSE.PENDING; _t1.closed_at = None; _t1.submitted_at = None
+    _t1.created_at = _dtE(2031, 3, 1, 9); _t1.due_at = _dtE(2031, 3, 5, 18)
+    _t2.status = _TSE.COMPLETED; _t2.closed_at = _dtE(2031, 3, 14, 10); _t2.submitted_at = None
+    _t2.created_at = _dtE(2031, 3, 2, 9); _t2.due_at = _dtE(2031, 3, 6, 18)
+    _t3.status = _TSE.SUBMITTED; _t3.submitted_at = _dtE(2031, 4, 25, 10); _t3.closed_at = None
+    _t3.created_at = _dtE(2031, 4, 1, 9); _t3.due_at = _dtE(2031, 4, 3, 18)
+    for _t, _lv, _dy in ((_t1, 1, _dE(2031, 3, 10)), (_t1, 2, _dE(2031, 3, 11)),
+                         (_t2, 1, _dE(2031, 3, 12)), (_t3, 1, _dE(2031, 4, 20))):
+        _d.add(_EE(org_id=_t.org_id, task_id=_t.id, level=_lv, day=_dy, status="sent"))
+    _d.commit()
+    _ids = [(f'href="/tasks/{_t.id}"', _t.branch_id, _t.doer_id) for _t in (_t1, _t2, _t3)]
+(_r1, _b1, _u1), (_r2, _b2, _u2), (_r3, _b3, _u3) = _ids
+_Y = "/reports/escalations?date_from=2031-01-01&date_to=2031-12-31"
+_pg = admin.get(_Y + "&basis=escalated_on")
+check("the escalation report opens", _pg.status_code == 200 and "Escalations" in _pg.text, _pg.status_code)
+check("it appears on the Reports page", "/reports/escalations" in admin.get("/reports").text)
+check("a task counts once however many levels it climbed",
+      'class="n">3</div>\n    <div class="l">Escalations created' in _pg.text, "see page")
+check("4 escalation messages are counted", "4 escalation message(s)" in _pg.text)
+check("resolved counts completed AND submitted",
+      'class="n">2</div>\n    <div class="l">Resolved' in _pg.text)
+check("still open counts the pending one",
+      'class="n">1</div>\n    <div class="l">Still open' in _pg.text)
+for _ref in (_r1, _r2, _r3):
+    check(f"task link {_ref} is listed", _ref in _pg.text)
+_m = admin.get("/reports/escalations?date_from=2031-03-01&date_to=2031-03-31&basis=escalated_on")
+check("escalation date: March has 2 tasks", _r1 in _m.text and _r2 in _m.text and _r3 not in _m.text)
+_a = admin.get("/reports/escalations?date_from=2031-04-01&date_to=2031-04-30&basis=due_at")
+check("planned date: April has only the April task", _r3 in _a.text and _r1 not in _a.text and _r2 not in _a.text)
+_c = admin.get("/reports/escalations?date_from=2031-03-01&date_to=2031-03-01&basis=created_at")
+check("assigned date: 1 March has only the first task", _r1 in _c.text and _r2 not in _c.text and _r3 not in _c.text)
+_e = admin.get("/reports/escalations?date_from=2031-03-11&date_to=2031-03-11&basis=escalated_on")
+check("escalation date uses the FIRST escalation, not a later rung", _r1 not in _e.text)
+_bo = admin.get(_Y + f"&basis=escalated_on&branch={_b1}")
+check("company filter keeps that company's tasks", _r1 in _bo.text)
+if len({_b1, _b2, _b3}) > 1:
+    _other = next(r for r, b, _ in _ids if b != _b1)
+    check("company filter drops other companies", _other not in _bo.text)
+_eo = admin.get(_Y + f"&basis=escalated_on&doer={_u1}")
+check("employee filter keeps that employee's tasks", _r1 in _eo.text)
+if len({_u1, _u2, _u3}) > 1:
+    _other = next(r for r, _, u in _ids if u != _u1)
+    check("employee filter drops other employees", _other not in _eo.text)
+check("a junk basis falls back safely", admin.get(_Y + "&basis=zzz").status_code == 200)
+check("junk dates do not crash", admin.get("/reports/escalations?date_from=x&date_to=y").status_code == 200)
+_x = admin.get(_Y + "&basis=escalated_on&export=xlsx")
+check("the Excel download works",
+      _x.status_code == 200 and "spreadsheet" in _x.headers.get("content-type", "") and _x.content[:2] == b"PK",
+      _x.status_code)
+if _u1 != 0:
+    with SessionLocal() as _d:
+        _amit = _d.scalar(select(_UE).where(_UE.email == "amit@gcs.local"))
+        _amit_id = _amit.id
+    _t = [(r, u) for r, _, u in _ids]
+    _mine = doer.get(_Y + "&basis=escalated_on")
+    check("an ordinary doer opens it", _mine.status_code == 200)
+    for _ref, _u in _t:
+        if _u != _amit_id:
+            check(f"a doer does not see someone else's {_ref}", _ref not in _mine.text)
+            break
+
 print("\n" + ("ALL CHECKS PASSED" if not FAIL else f"{len(FAIL)} FAILED: {FAIL}"))
 sys.exit(1 if FAIL else 0)

@@ -78,3 +78,17 @@ def check(request: Request, user: User = Depends(manager_up),
     else:
         flash.set(request, "error", got["why"] or "Could not read the sheet.")
     return RedirectResponse("/todo-sync", status_code=303)
+
+
+@router.post("/todo-sync/preview")
+def preview(request: Request, user: User = Depends(manager_up),
+            db: Session = Depends(get_db)):
+    """Read the sheet and say what WOULD change. Writes nothing at all."""
+    got = todosync.run(db, _org(db, user), dry=True)
+    if got["ok"]:
+        flash.set(request, "saved",
+                  f"Preview only — nothing was written. {got['preview']} row(s) "
+                  f"would turn green, {got['waiting']} still waiting.")
+    else:
+        flash.set(request, "error", got["why"] or "Could not read the sheet.")
+    return RedirectResponse("/todo-sync", status_code=303)
