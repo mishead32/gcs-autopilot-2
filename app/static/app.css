@@ -1311,6 +1311,20 @@ label.check input{width:auto;flex:0 0 auto;margin-top:3px}
 .fscene .c3{right:130px;transform:scale(.62);opacity:.6}
 .fscene .c4{right:164px;transform:scale(.54);opacity:.5}
 
+/* Christmas: trees and Santa faces. Lights blink, nothing else moves. */
+.fscene .xm{filter:drop-shadow(0 4px 6px rgba(20,83,45,.35))}
+.fscene .lt{animation:twinkle 1.8s ease-in-out infinite}
+.fscene .lt.l2{animation-delay:-.6s;animation-duration:2.3s}
+.fscene .lt.l3{animation-delay:-1.2s;animation-duration:1.5s}
+@keyframes twinkle{0%,100%{opacity:1}50%{opacity:.25}}
+.lp-art .fscene.big .xm svg{width:64px;height:88px}
+.lp-art .fscene.big .xm.santa svg{width:80px;height:88px}
+.lp-art .fscene.big .xm{bottom:44px}
+.lp-art .fscene.big .c0{right:7%}.lp-art .fscene.big .c1{right:22%;transform:scale(1)}
+.lp-art .fscene.big .c2{right:38%;transform:scale(1)}.lp-art .fscene.big .c3{right:55%;transform:scale(1)}
+.lp-art .fscene.big .c4{right:72%;transform:scale(1)}
+@media (prefers-reduced-motion:reduce){.fscene .lt{animation:none}}
+
 /* A flame leans and shortens rather than flashing. A flicker that changes
    brightness reads as a fault; one that changes SHAPE reads as a flame. */
 .fscene .flame{transform-origin:50% 100%;animation:flick 2.6s ease-in-out infinite}
