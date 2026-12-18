@@ -229,6 +229,12 @@
   <a class="kpi {{ 'bad' if team.fu_missed else 'ok' }}" href="/reports/followups">
     <div class="n">{{ team.fu_missed }}</div><div class="l">Follow-ups pending today</div>
     <div class="m">{{ team.fu_done }} of {{ team.fu_due }} chased</div></a>
+  {# Escalations raised in this window, and how many have since been
+     resolved. Opens the escalation report for the same dates. #}
+  <a class="kpi {{ 'bad' if team.esc.open else ('ok' if team.esc.created) }}"
+     href="{{ team.esc.url }}">
+    <div class="n">{{ team.esc.created }}</div><div class="l">Escalations created</div>
+    <div class="m">{{ team.esc.resolved }} resolved · {{ team.esc.open }} still open</div></a>
   <div class="kpi total"><div class="n">{{ team.overall.completion_rate }}%</div>
     <div class="l">Work completed</div>
     <div class="m">{{ team.overall.on_time_rate }}% of it on time</div></div>

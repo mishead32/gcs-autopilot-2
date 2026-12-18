@@ -161,7 +161,15 @@ def _team_block(db: Session, user: User) -> dict:
         fu_due += len(rows)
         fu_done += len(_ticks(db, [t.id for t in rows], today))
 
+    # Escalations raised in the same 30 days, and how many are resolved.
+    # Counted by the escalation report itself, so the box and the report
+    # it opens always agree. A manager sees their own company's only.
+    from .reports import escalation_totals
+    esc = escalation_totals(db, user, start, end,
+                            user.branch_id if user.role == Role.MANAGER else None)
+
     return {
+        "esc": esc,
         "avg": avg,
         "band": "good" if avg >= 85 else "warn" if avg >= 60 else "bad",
         "headcount": len(people),

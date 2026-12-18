@@ -1240,6 +1240,52 @@ def esc_summary(rows: list[EscRow], key) -> list[tuple]:
     return sorted(out, key=lambda g: (-g[1], -g[6], g[0].lower()))
 
 
+def escalation_totals(db: Session, user: User, start, end,
+                      branch_id: int | None = None) -> dict:
+    """The escalation figures for a window, for the Dashboard and the CMD
+    board: how many were created, how many of those are resolved.
+
+    Worked out by escalation_rows() — the same function the report page
+    uses — on the day each one was first escalated, so the box on a
+    dashboard and the report it links to cannot disagree. Overdue tasks and
+    client-feedback tickets are counted; pending-calls alerts are not items
+    with an end and are left out, exactly as on the report.
+    """
+    start = start.date() if isinstance(start, datetime) else start
+    end = end.date() if isinstance(end, datetime) else end
+    end = min(end, clock.today())
+    # Built directly rather than through build_filters(): that also loads
+    # the branch and employee dropdowns, which a box on a dashboard has no
+    # use for, and the CMD board is held to a handful of queries. Pending-
+    # calls alerts are not read at all, for the same reason.
+    f = Filters(date_from=start, date_to=end, branch_id=branch_id,
+                basis="escalated_on", labels=ESC_LABELS,
+                path="/reports/escalations")
+    rows = _task_escalations(db, user, f) + _feedback_escalations(db, user, f)
+    tracked = [r for r in rows if _in_window(r, f)]
+
+    def _count(lines):
+        n = len(lines)
+        res = sum(1 for r in lines if r.resolved)
+        can = sum(1 for r in lines if r.cancelled)
+        return {"created": n, "resolved": res, "cancelled": can,
+                "open": n - res - can,
+                "rate": round(res / n * 100, 1) if n else 0.0}
+
+    out = _count(tracked)
+    groups: dict[tuple, list] = {}
+    for r in tracked:
+        groups.setdefault((r.company, r.branch_id), []).append(r)
+    out["companies"] = sorted(
+        ({"name": name, "branch_id": bid, **_count(lines)}
+         for (name, bid), lines in groups.items()),
+        key=lambda c: (-c["created"], c["name"].lower()))
+    out["from"], out["to"] = start.isoformat(), end.isoformat()
+    out["url"] = ("/reports/escalations?date_from=" + out["from"]
+                  + "&date_to=" + out["to"])
+    return out
+
+
 @router.get("/reports/escalations", response_class=HTMLResponse)
 def escalation_report(request: Request, date_from: str = "", date_to: str = "",
                       branch: str = "", doer: str = "", basis: str = "",

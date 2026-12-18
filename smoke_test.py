@@ -15625,7 +15625,10 @@ _evP.remove(_engQ2, "after_cursor_execute", _countTaskReads)
 
 # And the page as a whole does not read them twice over either.
 _qCmd, _rCmd = _cost(admin, "/cmd")
-check("so the whole board page is a handful of questions", _qCmd <= 8,
+# 8 before the escalation section; 14 now. The section reads the escalation
+# report's own rows in a fixed number of questions (not one per row), so the
+# board stays a handful however big the backlog is.
+check("so the whole board page is a handful of questions", _qCmd <= 14,
       _qCmd)
 
 print("\n== and not to weigh what it weighs ==")
@@ -17591,6 +17594,56 @@ check("the Excel download works with feedback", _px.status_code == 200 and _px.c
 check("a junk kind is ignored", admin.get("/reports/escalations?kind=zzz").status_code == 200)
 check("an ordinary doer can open the report", doer.get("/reports/escalations").status_code == 200)
 check("pending calls kind opens", admin.get("/reports/escalations?kind=calls").status_code == 200)
+
+print("\n== dashboard & CMD board: escalations created / resolved ==")
+import html as _htmlB
+from datetime import datetime as _dtB, date as _dB, timedelta as _tdB
+from app.models import Task as _TB, TaskStatus as _TSB, Escalation as _EB, User as _UB
+from app.routers.reports import escalation_totals as _etB
+from app import clock as _clB
+_today = _clB.today()
+with SessionLocal() as _d:
+    _adm = _d.scalar(select(_UB).where(_UB.email == "mis@gcs.local"))
+    _before = _etB(_d, _adm, _today - _tdB(days=29), _today)
+    _used = set(_d.scalars(select(_EB.task_id)).all())
+    _pool = [t for t in _d.scalars(select(_TB).where(_TB.branch_id.is_not(None))).all()
+             if t.id not in _used]
+    _a, _b = _pool[0], _pool[1]
+    _a.status = _TSB.PENDING; _a.closed_at = None; _a.submitted_at = None
+    _b.status = _TSB.COMPLETED; _b.closed_at = _dtB.combine(_today, _dtB.min.time())
+    for _t in (_a, _b):
+        _d.add(_EB(org_id=_t.org_id, task_id=_t.id, level=1, day=_today, status="sent"))
+    _d.commit()
+    _after = _etB(_d, _adm, _today - _tdB(days=29), _today)
+    _full = _etB(_d, _adm, _today - _tdB(days=3650), _today)
+check("two escalations were created", _after["created"] == _before["created"] + 2,
+      (_before["created"], _after["created"]))
+check("one of them is resolved", _after["resolved"] == _before["resolved"] + 1)
+check("one of them is still open", _after["open"] == _before["open"] + 1)
+_dash = admin.get("/")
+_i1 = _dash.text.find("Follow-ups pending today")
+_i2 = _dash.text.find("Escalations created")
+_i3 = _dash.text.find("Work completed")
+check("the dashboard has the Escalations box", _i2 > 0)
+check("it sits after Follow-ups pending today and before Work completed", _i1 < _i2 < _i3,
+      (_i1, _i2, _i3))
+check("the box says how many were created", f'<div class="n">{_after["created"]}</div><div class="l">Escalations created' in _dash.text)
+check("and how many are resolved / open",
+      f'{_after["resolved"]} resolved · {_after["open"]} still open' in _dash.text)
+check("it opens the escalation report for the same dates",
+      f'href="/reports/escalations?date_from={_after["from"]}&amp;date_to={_after["to"]}"' in _dash.text)
+check("a doer's dashboard has no team box", "Escalations created" not in doer.get("/").text)
+_cmd = admin.get("/cmd?period=all")
+check("the CMD board has an Escalations section", _cmd.status_code == 200 and "<h2>Escalations</h2>" in _cmd.text)
+check("it shows the whole group's figures",
+      f'<div class="n">{_full["created"]}</div>' in _cmd.text and f'{_full["rate"]}%' in _cmd.text)
+check("it lists the companies", all(_htmlB.escape(c["name"]) in _cmd.text for c in _full["companies"]),
+      [c["name"] for c in _full["companies"] if _htmlB.escape(c["name"]) not in _cmd.text])
+check("each company links to the report filtered by that company",
+      all(f'&amp;branch={c["branch_id"]}' in _cmd.text for c in _full["companies"] if c["branch_id"]))
+check("the CMD board still opens for a manager", mgr.get("/cmd").status_code == 200)
+check("the CMD Excel still downloads", admin.get("/cmd?export=xlsx").status_code == 200)
+check("the dashboard still opens for a manager", mgr.get("/").status_code == 200)
 
 print("\n" + ("ALL CHECKS PASSED" if not FAIL else f"{len(FAIL)} FAILED: {FAIL}"))
 sys.exit(1 if FAIL else 0)

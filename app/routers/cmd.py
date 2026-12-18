@@ -99,8 +99,13 @@ def cmd_board(request: Request, period: str = "this_month",
     org = db.get(Organization, user.org_id)
     appr = (approvals.summary(approvals.items(db, user.org_id))
             if approvals.configured(org) else None)
+    # Escalations raised in the chosen period and how many are resolved.
+    # Counted by the escalation report itself (see reports.escalation_totals),
+    # so this section and the report it links to cannot disagree.
+    from .reports import escalation_totals
+    esc = escalation_totals(db, user, start, end)
     return templates.TemplateResponse(request, "cmd.html", {
-        "user": user, "board": board, "branches": branches,
+        "user": user, "board": board, "branches": branches, "esc": esc,
         # One list for every section and for the company table, so a
         # kind of work can never be shown in some of them and not others.
         "KINDS": [(src.value, label, cmdboard.QUERY_NAME[src.value])
