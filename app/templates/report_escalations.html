@@ -1,73 +1,97 @@
 {% extends "base.html" %}
 {% from "_filters.html" import filter_bar, date_presets, scope_note %}
 {% from "_export.html" import excel_btn %}
-{% block title %}Escalations report · {{ APP_NAME }}{% endblock %}
+{% block title %}Escalation report · {{ APP_NAME }}{% endblock %}
 {% block content %}
 <div class="page-head">
   <div>
-    <h1>Escalations — created &amp; resolved</h1>
-    <p class="sub">A task counts once, however many levels it climbed.
-      <strong>Resolved</strong> means the escalated task has since been
-      completed (or submitted for audit).</p>
+    <h1>Escalation report — escalated &amp; resolved</h1>
+    <p class="sub">Overdue tasks, client feedback and pending calls.
+      An overdue task counts once, however many levels it climbed.
+      <strong>Resolved</strong> means the task was completed (or submitted for audit),
+      or the feedback dashboard shows the ticket resolved. Pending-calls alerts are counts
+      sent every half hour, so they are shown as alerts sent and left out of the resolved figures.</p>
   </div>
   <div>
     {{ excel_btn(f.url(export='xlsx'),
-                 title='Download this report as Excel — the tasks, by company, by employee and the totals') }}
+                 title='Download this report as Excel — every escalation, by type, by escalated to, by company, by employee and the totals') }}
     <a class="btn ghost" href="/reports">← All reports</a>
   </div>
 </div>
 
 {{ scope_note(user) }}
 {{ date_presets(f) }}
-{{ filter_bar(f, show_search=false, show_priority=false,
-              basis_choices=basis_choices) }}
+{% call filter_bar(f, show_search=false, show_priority=false,
+                   basis_choices=basis_choices) %}
+    <div class="fb-f">
+      <label>Escalated to</label>
+      <select name="to">
+        <option value="">Everyone</option>
+        {% for nm in to_names %}
+        <option value="{{ nm }}" {{ 'selected' if to == nm }}>{{ nm }}</option>
+        {% endfor %}
+        {% if to and to not in to_names %}<option value="{{ to }}" selected>{{ to }}</option>{% endif %}
+      </select>
+    </div>
+    <div class="fb-f">
+      <label>Escalated for</label>
+      <select name="kind">
+        <option value="">All escalations</option>
+        {% for k, label in kinds %}
+        <option value="{{ k }}" {{ 'selected' if kind == k }}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+{% endcall %}
 
 <div class="grid g3">
   <div class="kpi warn"><div class="n">{{ n }}</div>
     <div class="l">Escalations created</div>
-    <div class="m">tasks escalated · {{ messages }} escalation message(s)</div></div>
+    <div class="m">tasks and feedback escalated · {{ messages }} escalation message(s)</div></div>
   <div class="kpi ok"><div class="n">{{ resolved }}</div>
     <div class="l">Resolved</div>
-    <div class="m">escalated task since completed</div></div>
+    <div class="m">task completed or feedback resolved</div></div>
   <div class="kpi bad"><div class="n">{{ still_open }}</div>
     <div class="l">Still open</div>
     <div class="m">{{ cancelled }} cancelled</div></div>
   <div class="kpi total"><div class="n">{{ rate }}%</div>
     <div class="l">Resolved</div>
     <div class="m">{% if avg_days is not none %}on average {{ avg_days }} day(s) after the first escalation{% else %}nothing resolved yet{% endif %}</div></div>
+  <div class="kpi"><div class="n">{{ alerts }}</div>
+    <div class="l">Pending-calls alerts</div>
+    <div class="m">sent to the people below</div></div>
 </div>
 
+{% macro group_table(title, head, groups) %}
+<h2>{{ title }}</h2>
+<div class="table-wrap"><table>
+  <tr><th>{{ head }}</th><th>Escalated</th><th>Resolved</th><th>Still open</th><th>Cancelled</th><th>Resolved %</th><th>Pending-calls alerts</th></tr>
+  {% for g in groups %}
+  <tr><td><strong>{{ g[0] }}</strong></td><td>{{ g[1] }}</td><td>{{ g[2] }}</td>
+      <td class="{{ 'overdue' if g[3] }}">{{ g[3] }}</td><td>{{ g[4] }}</td>
+      <td>{{ g[5] ~ '%' if g[1] else '—' }}</td><td>{{ g[6] or '—' }}</td></tr>
+  {% endfor %}
+</table></div>
+{% endmacro %}
+
 {% if rows %}
-<h2>By company</h2>
-<div class="table-wrap"><table>
-  <tr><th>Company</th><th>Escalated</th><th>Resolved</th><th>Still open</th><th>Cancelled</th><th>Resolved %</th></tr>
-  {% for g in by_company %}
-  <tr><td><strong>{{ g[0] }}</strong></td><td>{{ g[1] }}</td><td>{{ g[2] }}</td>
-      <td class="{{ 'overdue' if g[3] }}">{{ g[3] }}</td><td>{{ g[4] }}</td><td>{{ g[5] }}%</td></tr>
-  {% endfor %}
-</table></div>
+{{ group_table('By escalated for', 'Escalated for', by_kind) }}
+{{ group_table('By escalated to', 'Escalated to', by_to) }}
+{{ group_table('By company', 'Company', by_company) }}
+{% if by_doer %}{{ group_table('By employee (whose work it was)', 'Employee', by_doer) }}{% endif %}
 
-<h2>By employee</h2>
+<h2>Every escalation</h2>
 <div class="table-wrap"><table>
-  <tr><th>Employee</th><th>Escalated</th><th>Resolved</th><th>Still open</th><th>Cancelled</th><th>Resolved %</th></tr>
-  {% for g in by_doer %}
-  <tr><td><strong>{{ g[0] }}</strong></td><td>{{ g[1] }}</td><td>{{ g[2] }}</td>
-      <td class="{{ 'overdue' if g[3] }}">{{ g[3] }}</td><td>{{ g[4] }}</td><td>{{ g[5] }}%</td></tr>
-  {% endfor %}
-</table></div>
-
-<h2>Every escalated task</h2>
-<div class="table-wrap"><table>
-  <tr><th>Task</th><th>Company</th><th>Employee</th><th>Assigned</th><th>Planned</th>
-      <th>First escalated</th><th>Highest</th><th>Messages</th><th>Status</th><th>Completed on</th></tr>
+  <tr><th>Escalated for</th><th>ID</th><th>Company</th><th>Employee</th><th>Escalated to</th>
+      <th>First escalated</th><th>Highest</th><th>Messages</th><th>Status</th><th>Resolved on</th></tr>
   {% for r in rows %}
   <tr>
-    <td><a href="/tasks/{{ r.task.id }}"><strong>{{ r.task.ref or r.task.id }}</strong></a><br>
-        <span class="m">{{ r.task.title }}</span></td>
-    <td>{{ r.task.branch.name if r.task.branch else '—' }}</td>
-    <td>{{ r.task.doer.name }}</td>
-    <td>{{ r.task.created_at|dt('%d/%m/%Y') }}</td>
-    <td>{{ r.task.due_at|dt('%d/%m/%Y') }}</td>
+    <td>{{ r.kind_label }}</td>
+    <td>{% if r.link %}<a href="{{ r.link }}"><strong>{{ r.ref }}</strong></a>{% else %}<strong>{{ r.ref }}</strong>{% endif %}<br>
+        <span class="m">{{ r.title }}</span></td>
+    <td>{{ r.company }}</td>
+    <td>{{ r.about }}</td>
+    <td>{{ r.to_text }}</td>
     <td>{{ r.first|dt('%d/%m/%Y') }}</td>
     <td>L{{ r.top_level }}</td>
     <td>{{ r.messages }}</td>
@@ -78,6 +102,6 @@
   {% endfor %}
 </table></div>
 {% else %}
-<div class="empty">No escalated tasks match these filters.</div>
+<div class="empty">No escalations match these filters.</div>
 {% endif %}
 {% endblock %}

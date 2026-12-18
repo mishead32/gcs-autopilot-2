@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Feedback Escalation · {{ APP_NAME }}{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>Client Feedback Escalation</h1>
+  <div class="m">Complaint tickets raised by the feedback dashboard are read from the sheet's
+    <strong>FB Tickets</strong> tab every 10 minutes. Each new open ticket becomes a delegation task
+    for the person chosen below, due within the resolution time, with the link to enter the resolution.
+    When the dashboard shows the ticket resolved, the task closes by itself. A client who is not satisfied
+    re-escalates it, and a new task is made. Nothing here writes to the sheet.</div></div>
+  <div><a class="btn ghost" href="/reports/escalations">Escalation report →</a></div></div>
+
+{% if not google %}<div class="proof need" style="margin-bottom:14px">No Google credential is set on the server.</div>{% endif %}
+
+{% for w in watches %}
+<div class="card" style="margin-bottom:14px">
+  <strong>{{ w.label }}</strong>
+  {% if w.active %}<span class="m"> · ON · escalates to {{ w.escalate_to.name if w.escalate_to else 'nobody' }}
+    · tickets escalated from {{ w.start_from.strftime('%d/%m/%Y %I:%M %p') if w.start_from else '—' }}</span>
+  {% else %}<span class="overdue"> · OFF</span>{% endif %}
+  {% if w.last_error %}<br><span class="overdue">Last read failed: {{ w.last_error }}</span>
+  {% elif w.last_read_at %}<br><span class="m">Read {{ w.last_read_at.strftime('%d/%m/%Y %I:%M %p') }}{{ ' · ' ~ w.last_note if w.last_note }}</span>{% endif %}
+
+  {% if can_set %}
+  <form method="post" action="/feedback-escalation/{{ w.id }}" class="searchbar" style="border:0;padding:8px 0">
+    <div class="fb-f fb-wide"><label>Feedback sheet link (share it with <strong>{{ robot or 'the service account' }}</strong> as Viewer)</label>
+      <input name="sheet" placeholder="{{ 'saved — paste a new link only to change it' if w.sheet_id else 'https://docs.google.com/spreadsheets/d/…' }}"></div>
+    <div class="fb-f"><label>Tab</label><input name="tab" value="{{ w.tab or 'FB Tickets' }}"></div>
+    <div class="fb-f"><label>Escalate to</label>
+      <select name="to_id"><option value="0">— choose —</option>
+        {% for p in people %}<option value="{{ p.id }}" {{ 'selected' if p.id == w.escalate_to_id }}>{{ p.name }}</option>{% endfor %}</select></div>
+    <div class="fb-f"><label>Company of the task</label>
+      <select name="branch_id"><option value="0">— the person's own —</option>
+        {% for b in branches %}<option value="{{ b.id }}" {{ 'selected' if b.id == w.branch_id }}>{{ b.name }}</option>{% endfor %}</select></div>
+    <div class="fb-f"><label>Resolve within (hours)</label><input name="hours" type="number" min="1" max="240" value="{{ w.hours }}"></div>
+    <div class="fb-f"><label>Make tasks for tickets escalated from</label>
+      <input type="date" name="start_from" value="{{ w.start_from.strftime('%Y-%m-%d') if w.start_from }}">
+      <span class="m">Empty = from the moment you switch it on</span></div>
+    <div class="fb-f"><label>Older tickets were emailed to</label><input name="sheet_names" value="{{ w.sheet_names or '' }}"></div>
+    <div class="fb-f"><label><input type="checkbox" name="active" {{ 'checked' if w.active }}> Switched on</label></div>
+    <div class="acts"><button class="btn">Save and read the sheet</button></div>
+  </form>
+  {% endif %}
+  {% if w.sheet_id %}<form method="post" action="/feedback-escalation/{{ w.id }}/read" style="display:inline">
+    <button class="btn ghost">Read the sheet now</button></form>{% endif %}
+</div>
+{% endfor %}
+
+<div class="card"><strong>Tickets seen</strong> <span class="m">(newest 60)</span>
+  <div class="table-wrap"><table class="tbl" style="margin-top:8px">
+  <tr><th>Ticket</th><th>Client</th><th>Overall</th><th>Escalated on</th><th>Escalated to</th><th>Dashboard status</th><th>Autopilot task</th></tr>
+  {% for t in tickets %}<tr>
+    <td><strong>{{ t.ticket_id }}</strong>{% if t.level > 1 %} <span class="m">L{{ t.level }}</span>{% endif %}</td>
+    <td>{{ t.client or '—' }}</td><td>{{ t.overall if t.overall is not none else '—' }}</td>
+    <td>{{ t.escalated_on.strftime('%d/%m/%Y %I:%M %p') }}</td>
+    <td>{{ t.to_name or '—' }}</td>
+    <td>{{ t.sheet_status or '—' }}</td>
+    <td>{% if t.task %}<a href="/tasks/{{ t.task.id }}">{{ t.task.ref or t.task.id }}</a> · {{ t.task.status.value.replace('_', ' ') }}
+        {% else %}<span class="m">— (before switch-on)</span>{% endif %}</td>
+  </tr>{% else %}<tr><td colspan="7" class="m">Nothing read yet.</td></tr>{% endfor %}
+  </table></div>
+</div>
+{% endblock %}

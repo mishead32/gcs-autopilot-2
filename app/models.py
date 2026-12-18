@@ -2678,3 +2678,82 @@ class TodoMark(Base):
     refs: Mapped[str] = mapped_column(String(300), default="")
     wrote: Mapped[str] = mapped_column(Text, default="")
     marked_at: Mapped[datetime] = mapped_column(DateTime, default=clock.now)
+
+
+# --------------------------------------------------------------------------
+# Client feedback escalations (Spa Kora first)
+# --------------------------------------------------------------------------
+# The feedback system (Google Form -> sheet -> the feedback dashboard on
+# Vercel) raises a ticket for every complaint and keeps it on the sheet's
+# "FB Tickets" tab. This software only READS that tab. Each ticket it sees
+# is written down here once per escalation level, and from the day the
+# watch is switched on, a new ticket also becomes a delegation task for the
+# person it is escalated to (Santosh Ma'am), due within the feedback
+# system's own resolution time. When the dashboard later shows the ticket
+# resolved, the task is closed; a ticket re-escalated by an unhappy client
+# comes back as a new level and a new task.
+
+
+class FeedbackWatch(Base):
+    """One feedback sheet whose tickets are escalated inside Autopilot."""
+    __tablename__ = "feedback_watches"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"), index=True)
+    label: Mapped[str] = mapped_column(String(60))             # Spa Kora
+    code: Mapped[str] = mapped_column(String(20), default="spakora")   # the dashboard's company id
+    sheet_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    tab: Mapped[str] = mapped_column(String(120), default="FB Tickets")
+    branch_id: Mapped[int | None] = mapped_column(ForeignKey("branches.id"), nullable=True)
+    # Who the escalation goes to, and in whose name the task is assigned.
+    escalate_to_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    assigner_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    # Who the feedback system itself emails, for tickets from before the
+    # watch was switched on (they are counted in the report, with no task).
+    sheet_names: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    hours: Mapped[int] = mapped_column(Integer, default=24)
+    # Tickets escalated on or after this moment get a task. Older ones are
+    # only recorded. Set to the moment the watch is first switched on.
+    start_from: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=False)
+    every_min: Mapped[int] = mapped_column(Integer, default=10)
+    last_read_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_note: Mapped[str | None] = mapped_column(String(300), nullable=True)
+
+    branch: Mapped["Branch | None"] = relationship()
+    escalate_to: Mapped["User | None"] = relationship(foreign_keys=[escalate_to_id])
+    assigner: Mapped["User | None"] = relationship(foreign_keys=[assigner_id])
+
+
+class FeedbackTicket(Base):
+    """One feedback ticket at one escalation level, as last read."""
+    __tablename__ = "feedback_tickets"
+    __table_args__ = (UniqueConstraint("watch_id", "ticket_id", "level",
+                                       name="uq_fb_ticket_level"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"), index=True)
+    watch_id: Mapped[int] = mapped_column(ForeignKey("feedback_watches.id"), index=True)
+    ticket_id: Mapped[str] = mapped_column(String(40), index=True)   # SK-FB-2612-002
+    level: Mapped[int] = mapped_column(Integer, default=1)
+    task_id: Mapped[int | None] = mapped_column(ForeignKey("tasks.id"), nullable=True, index=True)
+
+    client: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    mobile: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    overall: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    trigger: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    received_on: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    escalated_on: Mapped[datetime] = mapped_column(DateTime, index=True)
+    # Who this level went to: the Autopilot person, or the sheet's own
+    # email list for a ticket recorded before the watch was on.
+    to_name: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    sheet_status: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    resolved_on: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    resolved_by: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    closed_on: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=clock.now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=clock.now)
+
+    task: Mapped["Task | None"] = relationship()
+    watch: Mapped["FeedbackWatch"] = relationship()

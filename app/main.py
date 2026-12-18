@@ -27,7 +27,8 @@ from .routers import (auth, tasks, flows, dashboard, admin, attachments, bulk,
                       detective as detective_router,
                       escalation as escalation_router,
                       cmd as cmd_router,
-                      approvals as approvals_router, initiatives as initiatives_router, crmwatch as crmwatch_router, apikeys as apikeys_router, api_v1 as api_v1_router, todosync as todosync_router)
+                      approvals as approvals_router, initiatives as initiatives_router, crmwatch as crmwatch_router, apikeys as apikeys_router, api_v1 as api_v1_router, todosync as todosync_router,
+                      fbwatch as fbwatch_router)
 from .services import recurring
 from .services import detective
 from .services import flowsheet
@@ -35,6 +36,7 @@ from .services import approvals as approvals_svc
 from .services import initiatives as initiatives_svc
 from .services import todosync as todosync_svc
 from .services import crmwatch as crmwatch_svc
+from .services import fbwatch as fbwatch_svc
 from .services import flows as flow_svc
 from .services import escalation as escalation_svc
 from .services import quietflows
@@ -286,6 +288,23 @@ def _crm_once() -> int:
         return 0
 
 
+def _fb_once() -> dict:
+    """One pass over the feedback sheets that are switched on. Never raises."""
+    hb = fbwatch_svc.HEARTBEAT
+    try:
+        with SessionLocal() as db:
+            got = fbwatch_svc.run_all(db)
+        hb.update(at=clock.now(), error=None, passes=hb["passes"] + 1)
+        hb["made"] += got["made"]
+        hb["closed"] += got["closed"]
+        return got
+    except Exception as exc:                          # noqa: BLE001
+        print(f"Feedback escalation read failed: {exc}")
+        hb.update(at=clock.now(), error=f"{type(exc).__name__}: {exc}"[:300],
+                  passes=hb["passes"] + 1)
+        return {"made": 0, "closed": 0}
+
+
 async def _crm_loop():
     """Pending-calls escalation, looked at every five minutes.
 
@@ -301,6 +320,12 @@ async def _crm_loop():
                 sent = await asyncio.to_thread(_crm_once)
                 if sent:
                     print(f"Pending-calls escalation: {sent} message(s)")
+                # Feedback tickets ride the same five-minute wake; each
+                # sheet is only read when its own interval has passed.
+                fb = await asyncio.to_thread(_fb_once)
+                if fb["made"] or fb["closed"]:
+                    print(f"Feedback escalation: {fb['made']} task(s) made, "
+                          f"{fb['closed']} closed")
         except asyncio.CancelledError:
             raise
         except Exception as exc:                      # noqa: BLE001
@@ -643,6 +668,7 @@ app.include_router(approvals_router.router)
 app.include_router(initiatives_router.router)
 app.include_router(todosync_router.router)
 app.include_router(crmwatch_router.router)
+app.include_router(fbwatch_router.router)
 app.include_router(apikeys_router.router)
 app.include_router(api_v1_router.router)
 app.include_router(escalation_router.router)

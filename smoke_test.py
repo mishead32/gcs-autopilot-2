@@ -17474,5 +17474,121 @@ if _u1 != 0:
             check(f"a doer does not see someone else's {_ref}", _ref not in _mine.text)
             break
 
+
+print("\n== client feedback escalation (Spa Kora) ==")
+from datetime import datetime as _FD, timedelta as _FTD
+from app.models import (FeedbackWatch as _FW, FeedbackTicket as _FT, Task as _FTask,
+                        TaskStatus as _FTS, User as _FU)
+from app.services import fbwatch as _fbw
+from app import clock as _fclock
+
+check("the feedback escalation page opens", admin.get("/feedback-escalation").status_code == 200)
+check("it is on the menu", "/feedback-escalation" in admin.get("/").text)
+check("the Escalation report is on the menu", 'href="/reports/escalations"' in admin.get("/").text)
+
+_HEAD = ["Ticket ID", "Source Row", "Received On", "Parent Name", "Mobile", "Student Name",
+         "Class & Section", "Overall", "Teaching & Learning", "Environment & Safety",
+         "Improvement Feedback", "Suggestions", "Trigger", "Status", "Level", "Escalated On",
+         "Escalation Email", "Token", "Resolution", "Resolved By", "Resolved On"]
+
+
+def _serial(d):
+    return (d - _FD(1899, 12, 30)).total_seconds() / 86400
+
+
+def _tk(tid, status, esc, level=1, overall=3, resolved=None, by=""):
+    r = [""] * len(_HEAD)
+    r[0], r[2], r[3], r[4] = tid, _serial(esc - _FTD(hours=10)), f"Client {tid}", "9800000000"
+    r[7], r[8], r[9] = overall, 4, 3
+    r[10], r[12], r[13], r[14] = "Steam room not clean", f"Overall {overall}/5", status, level
+    r[15], r[17] = _serial(esc), "tok" + tid[-3:]
+    if resolved:
+        r[18], r[19], r[20] = "Cleaned and apologised", by, _serial(resolved)
+    return r
+
+
+_now = _fclock.now().replace(microsecond=0)
+_on = _now - _FTD(days=2)
+with SessionLocal() as _d:
+    _santosh = _d.scalar(select(_FU).where(_FU.email == "amit@gcs.local"))
+    _boss = _d.scalar(select(_FU).where(_FU.email == "mis@gcs.local"))
+    _w = _fbw.ensure_watches(_d, _boss.org_id)[0]
+    _w.escalate_to_id, _w.assigner_id = _santosh.id, _boss.id
+    _w.active, _w.start_from, _w.sheet_names = True, _on, "Amit Kumar, Deepmala"
+    _d.commit()
+    _wid, _sid, _sname = _w.id, _santosh.id, _santosh.name
+
+    _sheet = [_HEAD,
+              _tk("SK-FB-2610-901", "Closed – Satisfied", _on - _FTD(days=30), resolved=_on - _FTD(days=29), by="Deepmala"),
+              _tk("SK-FB-2612-901", "Escalated", _on + _FTD(hours=5), overall=2),
+              _tk("SK-FB-2612-902", "Escalated", _on + _FTD(hours=6)),
+              _tk("SK-FB-2612-903", "Not a Complaint", _on + _FTD(hours=7)),
+              _tk("SK-FB-2612-904", "Escalated", _on - _FTD(days=1))]
+    _w = _d.get(_FW, _wid)
+    _got = _fbw.sync(_d, _w, _fbw.parse(_sheet), _now)
+    check("only the open tickets after switch-on get a task", _got["made"] == 2, _got)
+    check("every escalated ticket is recorded, not the non-complaint", _got["recorded"] == 4, _got)
+    _rows = {x.ticket_id: x for x in _d.scalars(select(_FT).where(_FT.watch_id == _wid)).all()}
+    _t901 = _rows["SK-FB-2612-901"].task
+    check("the task goes to the person chosen", _t901 is not None and _t901.doer_id == _sid)
+    check("a ticket already past its time gets the full resolution time from now",
+          _t901 is not None and _t901.due_at >= _now + _FTD(hours=23))
+    check("Overall 2 is high priority", _t901 is not None and _t901.priority.value == "high")
+    check("the task carries the resolve link",
+          _t901 is not None and "/resolve.html?c=spakora&t=SK-FB-2612-901&k=tok901" in (_t901.details or ""))
+    check("an older ticket is recorded with no task, to the sheet's names",
+          _rows["SK-FB-2612-904"].task_id is None and _rows["SK-FB-2612-904"].to_name == "Amit Kumar, Deepmala")
+    _t901_id = _t901.id
+    _late = _fbw.sync(_d, _d.get(_FW, _wid), _fbw.parse([_HEAD, _tk("SK-FB-2612-905", "Escalated", _now - _FTD(hours=1))]), _now)
+    _t905 = _d.scalar(select(_FT).where(_FT.ticket_id == "SK-FB-2612-905")).task
+    check("a fresh ticket is due 24 hours after it was escalated",
+          _t905 is not None and abs((_t905.due_at - (_now + _FTD(hours=23))).total_seconds()) < 5)
+
+    # a second read changes nothing
+    _again = _fbw.sync(_d, _d.get(_FW, _wid), _fbw.parse(_sheet), _now)
+    check("reading the same sheet again makes no new task", _again["made"] == 0 and _again["recorded"] == 0, _again)
+
+    # the dashboard resolves 901; 902 is re-escalated at level 2
+    _sheet[2] = _tk("SK-FB-2612-901", "Resolved – Awaiting Parent", _on + _FTD(hours=5), overall=2,
+                    resolved=_now - _FTD(hours=1), by="Deepmala")
+    _sheet[3] = _tk("SK-FB-2612-902", "Re-escalated", _now - _FTD(minutes=30), level=2)
+    _r3 = _fbw.sync(_d, _d.get(_FW, _wid), _fbw.parse(_sheet), _now)
+    _d.expire_all()
+    check("a resolved ticket closes its task", _d.get(_FTask, _t901_id).status == _FTS.COMPLETED)
+    check("a re-escalated ticket gets a new level-2 task", _r3["made"] == 1, _r3)
+    _rows = {(x.ticket_id, x.level): x for x in _d.scalars(select(_FT).where(_FT.watch_id == _wid)).all()}
+    check("its level-1 row counts as resolved", _rows[("SK-FB-2612-902", 1)].resolved_on is not None)
+    check("and its level-1 task is closed",
+          _rows[("SK-FB-2612-902", 1)].task.status == _FTS.COMPLETED)
+    _t902b = _rows[("SK-FB-2612-902", 2)].task
+    check("the level-2 task is high priority and open",
+          _t902b is not None and _t902b.priority.value == "high" and _t902b.status not in (_FTS.COMPLETED,))
+    _w = _d.get(_FW, _wid)
+    _w.active = False
+    _d.commit()
+
+_df, _dt2 = (_on - _FTD(days=40)).date().isoformat(), _now.date().isoformat()
+_E = f"/reports/escalations?date_from={_df}&date_to={_dt2}&kind=feedback"
+_pf = admin.get(_E)
+check("the report shows feedback escalations", _pf.status_code == 200 and "SK-FB-2612-901" in _pf.text)
+check("feedback counts: 6 escalated (5 tickets, one at two levels)",
+      'class="n">6</div>\n    <div class="l">Escalations created' in _pf.text, "see page")
+check("resolved = task done or dashboard resolved: 3",
+      'class="n">3</div>\n    <div class="l">Resolved' in _pf.text)
+check("the non-complaint is not in the report", "SK-FB-2612-903" not in _pf.text)
+_pto = admin.get(_E + "&to=" + _sname.replace(" ", "+"))
+check("escalated-to filter keeps that person's", "SK-FB-2612-901" in _pto.text and "SK-FB-2612-904" not in _pto.text)
+_pto2 = admin.get(_E + "&to=Amit+Kumar")
+check("and the sheet's own names work too", "SK-FB-2612-904" in _pto2.text and "SK-FB-2612-901" not in _pto2.text)
+_ptask = admin.get(f"/reports/escalations?date_from={_df}&date_to={_dt2}&kind=task")
+check("escalated for = overdue task leaves feedback out", "SK-FB-2612-901" not in _ptask.text)
+check("dates show as dd/mm/yyyy", _now.strftime("%d/%m/%Y") in _pf.text or (_on + _FTD(hours=5)).strftime("%d/%m/%Y") in _pf.text)
+check("the filters stay on the Excel link", "kind=feedback" in _pf.text)
+_px = admin.get(_E + "&export=xlsx")
+check("the Excel download works with feedback", _px.status_code == 200 and _px.content[:2] == b"PK")
+check("a junk kind is ignored", admin.get("/reports/escalations?kind=zzz").status_code == 200)
+check("an ordinary doer can open the report", doer.get("/reports/escalations").status_code == 200)
+check("pending calls kind opens", admin.get("/reports/escalations?kind=calls").status_code == 200)
+
 print("\n" + ("ALL CHECKS PASSED" if not FAIL else f"{len(FAIL)} FAILED: {FAIL}"))
 sys.exit(1 if FAIL else 0)

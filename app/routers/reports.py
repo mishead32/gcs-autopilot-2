@@ -126,6 +126,9 @@ class Filters:
     doers: list = field(default_factory=list)
     path: str = "/reports"
     hidden: dict = field(default_factory=dict)
+    # Values a report's own extra controls carry (inside the filter form,
+    # so not written as hidden inputs), kept on every link the page makes.
+    extra: dict = field(default_factory=dict)
 
     # --- what the template needs ---------------------------------------
     @property
@@ -139,7 +142,7 @@ class Filters:
     @property
     def active(self) -> bool:
         return bool(self.date_from or self.date_to or self.branch_id
-                    or self.doer_id or self.priority or self.q)
+                    or self.doer_id or self.priority or self.q or self.extra)
 
     @property
     def clear_url(self) -> str:
@@ -155,6 +158,7 @@ class Filters:
         """
         path = over.pop("path", None) or self.path
         q = dict(self.hidden)
+        q.update(self.extra)
         q.update({"date_from": self.f_from, "date_to": self.f_to,
                   "branch": self.branch_id or "", "doer": self.doer_id or "",
                   "priority": self.priority, "state": self.state,
@@ -341,9 +345,9 @@ REPORT_CARDS = [
              "steps overdue but not marked — the report emailed each morning."},
     {"key": "escalations", "url": "/reports/escalations",
      "title": "8 · Escalations",
-     "desc": "How many tasks were escalated and how many of them have since "
-             "been completed — by planned, assigned or escalation date, "
-             "company and employee."},
+     "desc": "Every escalation — overdue tasks, client feedback and pending "
+             "calls — how many were escalated and how many resolved, by date, "
+             "escalated to, escalated for, company and employee."},
 ]
 
 
@@ -950,50 +954,80 @@ def _score_columns(board, who: str):
 
 
 # ======================================= 8 · escalations created / resolved ===
-# What an escalation is worth is whether the task it was about got done.
-# So the page counts two things only: tasks that were escalated (at least
-# one rung of the ladder was raised for them) and, of those, how many are
-# now finished — completed, or submitted and waiting on an auditor, the same
-# meaning "completed" has in every other report.
+# Every kind of escalation Autopilot raises, on one page, counted the same
+# way: how many were escalated, and how many of them have since been
+# resolved.
 #
-# The window is applied to one date at a time, chosen by the person:
-#   planned    — the task's planned (due) date
-#   assigned   — when the task was given to the doer
-#   escalation — when the FIRST rung was raised for the task
-# A task is counted once however many rungs it climbed; the number of
-# messages sent is shown beside it, not instead of it.
+#   Overdue task     — the HOD → EA → CMD ladder. One row per task, however
+#                      many rungs it climbed. Resolved = the task has since
+#                      been completed (or submitted for audit).
+#   Client feedback  — a complaint ticket from the feedback dashboard (Spa
+#                      Kora). One row per ticket per level. Resolved = the
+#                      task made for it was completed, OR the dashboard shows
+#                      a resolution given / the ticket closed.
+#   Pending calls    — the CRM pending-calls alerts. They are counts sent
+#                      every half hour, not items with an end, so they are
+#                      shown as alerts sent (one row per company, day and
+#                      person) and are left out of the resolved figures.
+#
+# The window: an overdue task can be filtered on its planned date, its
+# assigned date or the day it was first escalated. Feedback and pending
+# calls always go by the day they were escalated.
 ESC_BASIS = [
-    ("due_at", "Planned date"),
-    ("created_at", "Assigned date"),
     ("escalated_on", "Escalation date"),
+    ("due_at", "Planned date (tasks)"),
+    ("created_at", "Assigned date (tasks)"),
 ]
 ESC_LABELS = dict(ESC_BASIS)
+ESC_KINDS = [
+    ("task", "Overdue task"),
+    ("feedback", "Client feedback"),
+    ("calls", "Pending calls"),
+]
+ESC_KIND_LABELS = dict(ESC_KINDS)
 
 
 @dataclass
 class EscRow:
-    task: Task
-    first: date            # first rung raised
+    kind: str
+    ref: str
+    link: str | None
+    title: str
+    company: str
+    about: str                 # whose work: the doer, or "—"
+    to: list[str]
+    first: date                # first escalated
     last: date
     top_level: int
     messages: int
+    state: str                 # Resolved / Still open / Cancelled / Alert only
     finished_at: datetime | None
+    planned: datetime | None = None
+    assigned: datetime | None = None
+    task: Task | None = None
+    branch_id: int | None = None
+    doer_id: int | None = None
+    peak: int = 0              # pending calls: most inquiries in one alert
+
+    @property
+    def kind_label(self) -> str:
+        return ESC_KIND_LABELS.get(self.kind, self.kind)
+
+    @property
+    def tracked(self) -> bool:
+        return self.kind != "calls"
 
     @property
     def resolved(self) -> bool:
-        return self.task.status in FINISHED_STATES
+        return self.state == "Resolved"
 
     @property
     def cancelled(self) -> bool:
-        return self.task.status == TaskStatus.CANCELLED
+        return self.state == "Cancelled"
 
     @property
-    def state(self) -> str:
-        if self.resolved:
-            return "Resolved"
-        if self.cancelled:
-            return "Cancelled"
-        return "Still open"
+    def to_text(self) -> str:
+        return ", ".join(self.to) or "—"
 
     @property
     def days_to_resolve(self) -> int | None:
@@ -1002,8 +1036,20 @@ class EscRow:
         return max(0, (self.finished_at.date() - self.first).days)
 
 
-def escalation_rows(db: Session, user: User, f: Filters) -> list[EscRow]:
-    """Every escalated task the viewer may see, inside the window."""
+def _task_state(t: Task) -> str:
+    if t.status in FINISHED_STATES:
+        return "Resolved"
+    if t.status == TaskStatus.CANCELLED:
+        return "Cancelled"
+    return "Still open"
+
+
+def _sees_everything(user: User) -> bool:
+    return (user.has(Right.VIEW_ALL_REPORTS) or user.role in (Role.OWNER, Role.ADMIN)
+            or user.has(Right.VIEW_ALL_BRANCHES))
+
+
+def _task_escalations(db: Session, user: User, f: Filters) -> list[EscRow]:
     from ..models import Escalation
 
     q = _apply_common(_scoped(user, select(Task)), f)
@@ -1017,100 +1063,245 @@ def escalation_rows(db: Session, user: User, f: Filters) -> list[EscRow]:
         .options(selectinload(Task.doer), selectinload(Task.branch))).all()}
     by_task: dict[int, list] = {}
     for e in db.scalars(select(Escalation).where(
-            Escalation.task_id.in_(ids), Escalation.level >= 1)).all():
+            Escalation.task_id.in_(ids), Escalation.level >= 1)
+            .order_by(Escalation.level, Escalation.repeat_n)).all():
         by_task.setdefault(e.task_id, []).append(e)
-
     out = []
     for tid, t in tasks.items():
         es = by_task.get(tid, [])
         if not es:
             continue
-        first = min(e.day for e in es)
-        row = EscRow(t, first, max(e.day for e in es),
-                     max(e.level for e in es), len(es),
-                     t.closed_at or t.submitted_at)
-        if f.date_from or f.date_to:
-            if f.basis == "escalated_on":
-                when = datetime.combine(first, datetime.min.time())
-            else:
-                when = getattr(t, f.basis)
-            if when is None:
-                continue
-            if f.date_from and when < datetime.combine(f.date_from, datetime.min.time()):
-                continue
-            if f.date_to and when > datetime.combine(f.date_to, datetime.max.time()):
-                continue
-        out.append(row)
-    out.sort(key=lambda r: (r.first, r.task.id), reverse=True)
+        names = []
+        for e in es:
+            n = (e.to_name or "").strip()
+            if n and n not in names:
+                names.append(n)
+        out.append(EscRow(
+            kind="task", ref=t.ref or str(t.id), link=f"/tasks/{t.id}",
+            title=t.title, company=t.branch.name if t.branch else "—",
+            about=t.doer.name, to=names,
+            first=min(e.day for e in es), last=max(e.day for e in es),
+            top_level=max(e.level for e in es), messages=len(es),
+            state=_task_state(t), finished_at=t.closed_at or t.submitted_at,
+            planned=t.due_at, assigned=t.created_at, task=t,
+            branch_id=t.branch_id, doer_id=t.doer_id))
     return out
 
 
+def _feedback_escalations(db: Session, user: User, f: Filters) -> list[EscRow]:
+    from ..models import FeedbackTicket, FeedbackWatch
+
+    q = (select(FeedbackTicket).where(FeedbackTicket.org_id == user.org_id)
+         .options(selectinload(FeedbackTicket.task).selectinload(Task.doer),
+                  selectinload(FeedbackTicket.watch).selectinload(FeedbackWatch.branch)))
+    everything = _sees_everything(user)
+    out = []
+    for x in db.scalars(q).all():
+        t = x.task
+        if not everything and not (t is not None and user.id in (t.doer_id, t.assigner_id)):
+            continue
+        w = x.watch
+        bid = (t.branch_id if t is not None else None) or w.branch_id
+        if f.branch_id and bid != f.branch_id:
+            continue
+        if f.doer_id and (t is None or t.doer_id != f.doer_id):
+            continue
+        if f.priority and (t is None or t.priority != Priority(f.priority)):
+            continue
+        if f.q:
+            hay = f"{x.ticket_id} {x.client or ''} {x.trigger or ''} {t.title if t else ''}".lower()
+            if f.q.lower() not in hay and (t is None or (t.ref or "").upper() != f.q.upper()):
+                continue
+        task_done = t is not None and t.status in FINISHED_STATES
+        sheet_done = x.resolved_on is not None
+        if task_done or sheet_done:
+            state = "Resolved"
+            ends = [d for d in ((t.closed_at or t.submitted_at) if task_done else None,
+                                x.resolved_on) if d]
+            fin = min(ends) if ends else None
+        elif t is not None and t.status == TaskStatus.CANCELLED:
+            state, fin = "Cancelled", None
+        else:
+            state, fin = "Still open", None
+        day = x.escalated_on.date()
+        out.append(EscRow(
+            kind="feedback", ref=x.ticket_id + (f" · L{x.level}" if x.level > 1 else ""),
+            link=f"/tasks/{t.id}" if t is not None else None,
+            title=(f"{w.label} client {x.client or '—'}"
+                   + (f", Overall {x.overall}/5" if x.overall is not None else "")
+                   + (f" — {x.trigger}" if x.trigger else "")),
+            company=(w.branch.name if w.branch else w.label),
+            about=(t.doer.name if t is not None else "—"),
+            to=[n.strip() for n in (x.to_name or "").split(",") if n.strip()],
+            first=day, last=day, top_level=x.level, messages=1,
+            state=state, finished_at=fin,
+            planned=(t.due_at if t is not None else None),
+            assigned=x.escalated_on, task=t, branch_id=bid,
+            doer_id=t.doer_id if t is not None else None))
+    return out
+
+
+def _calls_escalations(db: Session, user: User, f: Filters) -> list[EscRow]:
+    """Pending-calls alerts, one row per company, day and person."""
+    from ..models import CrmSend, CrmWatch
+
+    if not _sees_everything(user) or f.doer_id or f.priority or f.q:
+        return []
+    labels = {w.id: w.label for w in db.scalars(
+        select(CrmWatch).where(CrmWatch.org_id == user.org_id)).all()}
+
+    def key(s):
+        return "".join(ch for ch in (s or "").lower() if ch.isalnum())
+    bmap = {key(b.name): b for b in f.branches}
+    q = select(CrmSend).where(CrmSend.org_id == user.org_id, CrmSend.level >= 1,
+                              CrmSend.channel != "read")
+    if f.date_from:
+        q = q.where(CrmSend.created_at >= datetime.combine(f.date_from, datetime.min.time()))
+    if f.date_to:
+        q = q.where(CrmSend.created_at <= datetime.combine(f.date_to, datetime.max.time()))
+    groups: dict[tuple, dict] = {}
+    for s in db.scalars(q).all():
+        day = s.created_at.date()
+        k = (s.watch_id, day, s.to_name or "—")
+        g = groups.setdefault(k, {"slots": set(), "peak": 0, "level": 0, "chan": set()})
+        g["slots"].add(s.slot)
+        g["chan"].add(s.channel)
+        g["peak"] = max(g["peak"], s.pending or 0)
+        g["level"] = max(g["level"], s.level)
+    out = []
+    for (wid, day, to), g in groups.items():
+        label = labels.get(wid, "CRM")
+        b = bmap.get(key(label))
+        if f.branch_id and (b is None or b.id != f.branch_id):
+            continue
+        out.append(EscRow(
+            kind="calls", ref=f"{day:%d/%m/%Y}", link="/pending-calls",
+            title=f"{label}: uncalled inquiries, up to {g['peak']} at one time",
+            company=b.name if b else label, about="—", to=[to],
+            first=day, last=day, top_level=g["level"], messages=len(g["slots"]),
+            state="Alert only", finished_at=None, branch_id=b.id if b else None,
+            peak=g["peak"]))
+    return out
+
+
+def _in_window(r: EscRow, f: Filters) -> bool:
+    if not (f.date_from or f.date_to):
+        return True
+    if r.kind == "task" and f.basis in ("due_at", "created_at"):
+        when = r.planned if f.basis == "due_at" else r.assigned
+    else:
+        when = datetime.combine(r.first, datetime.min.time())
+    if when is None:
+        return False
+    if f.date_from and when < datetime.combine(f.date_from, datetime.min.time()):
+        return False
+    if f.date_to and when > datetime.combine(f.date_to, datetime.max.time()):
+        return False
+    return True
+
+
+def escalation_rows(db: Session, user: User, f: Filters, kind: str = "",
+                    to: str = "") -> tuple[list[EscRow], list[str]]:
+    """Every escalation the viewer may see inside the window, and the names
+    escalated to (for the dropdown, before the name filter is applied)."""
+    rows: list[EscRow] = []
+    if kind in ("", "task"):
+        rows += _task_escalations(db, user, f)
+    if kind in ("", "feedback"):
+        rows += _feedback_escalations(db, user, f)
+    if kind in ("", "calls"):
+        rows += _calls_escalations(db, user, f)
+    rows = [r for r in rows if _in_window(r, f)]
+    names = sorted({n for r in rows for n in r.to}, key=str.lower)
+    if to:
+        rows = [r for r in rows if to in r.to]
+    rows.sort(key=lambda r: (r.first, r.ref), reverse=True)
+    return rows, names
+
+
 def esc_summary(rows: list[EscRow], key) -> list[tuple]:
-    """(name, escalated, resolved, still open, cancelled, rate) per group."""
+    """(name, escalated, resolved, still open, cancelled, rate, alerts) per
+    group. The first five count overdue tasks and feedback; pending-calls
+    alerts are counted on their own in the last column."""
     groups: dict[str, list[EscRow]] = {}
     for r in rows:
-        groups.setdefault(key(r), []).append(r)
+        ks = key(r)
+        for k in (ks if isinstance(ks, list) else [ks]) or ["—"]:
+            groups.setdefault(k, []).append(r)
     out = []
     for name, lines in groups.items():
-        n = len(lines)
-        res = sum(1 for r in lines if r.resolved)
-        can = sum(1 for r in lines if r.cancelled)
+        tr = [r for r in lines if r.tracked]
+        n = len(tr)
+        res = sum(1 for r in tr if r.resolved)
+        can = sum(1 for r in tr if r.cancelled)
+        alerts = sum(r.messages for r in lines if not r.tracked)
         out.append((name, n, res, n - res - can, can,
-                    round(res / n * 100, 1) if n else 0.0))
-    return sorted(out, key=lambda g: (-g[1], g[0].lower()))
+                    round(res / n * 100, 1) if n else 0.0, alerts))
+    return sorted(out, key=lambda g: (-g[1], -g[6], g[0].lower()))
 
 
 @router.get("/reports/escalations", response_class=HTMLResponse)
 def escalation_report(request: Request, date_from: str = "", date_to: str = "",
                       branch: str = "", doer: str = "", basis: str = "",
-                      export: str = "",
+                      kind: str = "", to: str = "", export: str = "",
                       user: User = Depends(current_user),
                       db: Session = Depends(get_db)):
+    kind = kind if kind in ESC_KIND_LABELS else ""
+    to = to.strip()[:160]
     f = build_filters(db, user, "/reports/escalations", date_from, date_to,
                       branch, doer)
+    f.extra = {k: v for k, v in (("kind", kind), ("to", to)) if v}
     f.basis = basis if basis in ESC_LABELS else "escalated_on"
     f.labels = ESC_LABELS
-    rows = escalation_rows(db, user, f)
+    rows, names = escalation_rows(db, user, f, kind, to)
 
-    n = len(rows)
-    resolved = sum(1 for r in rows if r.resolved)
-    cancelled = sum(1 for r in rows if r.cancelled)
+    tracked = [r for r in rows if r.tracked]
+    n = len(tracked)
+    resolved = sum(1 for r in tracked if r.resolved)
+    cancelled = sum(1 for r in tracked if r.cancelled)
     still_open = n - resolved - cancelled
     rate = round(resolved / n * 100, 1) if n else 0.0
-    done_days = [r.days_to_resolve for r in rows if r.days_to_resolve is not None]
+    done_days = [r.days_to_resolve for r in tracked if r.days_to_resolve is not None]
     avg_days = round(sum(done_days) / len(done_days), 1) if done_days else None
-    messages = sum(r.messages for r in rows)
-    by_company = esc_summary(rows, lambda r: r.task.branch.name if r.task.branch else "—")
-    by_doer = esc_summary(rows, lambda r: r.task.doer.name)
+    messages = sum(r.messages for r in tracked)
+    alerts = sum(r.messages for r in rows if not r.tracked)
+    by_kind = esc_summary(rows, lambda r: r.kind_label)
+    by_to = esc_summary(rows, lambda r: r.to or ["—"])
+    by_company = esc_summary(rows, lambda r: r.company)
+    by_doer = esc_summary([r for r in rows if r.kind != "calls"], lambda r: r.about)
 
     if xlsx.wants(export):
         cols = [
-            ("Task ID", lambda r: r.task.ref or r.task.id),
-            ("Task", lambda r: r.task.title),
-            ("Company", lambda r: r.task.branch.name if r.task.branch else ""),
-            ("Employee", lambda r: r.task.doer.name),
-            ("Assigned date", lambda r: r.task.created_at.date()),
-            ("Planned date", lambda r: r.task.due_at.date()),
+            ("Escalated for", lambda r: r.kind_label),
+            ("ID", lambda r: r.ref),
+            ("What", lambda r: r.title),
+            ("Company", lambda r: r.company),
+            ("Employee", lambda r: r.about),
+            ("Escalated to", lambda r: r.to_text),
             ("First escalated on", lambda r: r.first),
             ("Highest level", lambda r: f"L{r.top_level}"),
-            ("Escalation messages", lambda r: r.messages),
+            ("Messages / alerts", lambda r: r.messages),
             ("Status", lambda r: r.state),
-            ("Completed on", lambda r: r.finished_at.date()
+            ("Resolved on", lambda r: r.finished_at.date()
                 if r.resolved and r.finished_at else None),
-            ("Days from escalation to completion",
-             lambda r: r.days_to_resolve),
+            ("Days from escalation to resolution", lambda r: r.days_to_resolve),
         ]
         grp = [("Name", lambda g: g[0]), ("Escalated", lambda g: g[1]),
-               ("Resolved (completed)", lambda g: g[2]),
-               ("Still open", lambda g: g[3]), ("Cancelled", lambda g: g[4]),
-               ("Resolved %", lambda g: g[5])]
-        note = f.summary + " · date basis: " + ESC_LABELS[f.basis]
-        total = [("Tasks escalated", n), ("Resolved (completed)", resolved),
+               ("Resolved", lambda g: g[2]), ("Still open", lambda g: g[3]),
+               ("Cancelled", lambda g: g[4]), ("Resolved %", lambda g: g[5]),
+               ("Pending-calls alerts", lambda g: g[6])]
+        note = (f.summary + " · date basis: " + ESC_LABELS[f.basis]
+                + (f" · escalated for: {ESC_KIND_LABELS[kind]}" if kind else "")
+                + (f" · escalated to: {to}" if to else ""))
+        total = [("Escalated (tasks + feedback)", n), ("Resolved", resolved),
                  ("Still open", still_open), ("Cancelled", cancelled),
                  ("Resolved %", f"{rate}%"),
-                 ("Escalation messages sent", messages)]
-        return xlsx.book("escalations-created-vs-resolved", [
-            ("Escalated tasks", cols, rows, note),
+                 ("Escalation messages sent", messages),
+                 ("Pending-calls alerts sent", alerts)]
+        return xlsx.book("escalation-report", [
+            ("Escalations", cols, rows, note),
+            ("By type", grp, by_kind, note),
+            ("By escalated to", grp, by_to, note),
             ("By company", grp, by_company, note),
             ("By employee", grp, by_doer, note),
             ("Totals", [("Figure", lambda r: r[0]), ("Value", lambda r: r[1])],
@@ -1120,7 +1311,9 @@ def escalation_report(request: Request, date_from: str = "", date_to: str = "",
     return templates.TemplateResponse(request, "report_escalations.html", {
         "user": user, "f": f, "rows": rows, "n": n, "resolved": resolved,
         "still_open": still_open, "cancelled": cancelled, "rate": rate,
-        "avg_days": avg_days, "messages": messages,
+        "avg_days": avg_days, "messages": messages, "alerts": alerts,
+        "by_kind": by_kind, "by_to": by_to,
         "by_company": by_company, "by_doer": by_doer,
-        "basis_choices": ESC_BASIS,
+        "basis_choices": ESC_BASIS, "kinds": ESC_KINDS, "kind": kind,
+        "to": to, "to_names": names,
     })
