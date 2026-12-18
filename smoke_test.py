@@ -17622,17 +17622,18 @@ check("one of them is resolved", _after["resolved"] == _before["resolved"] + 1)
 check("one of them is still open", _after["open"] == _before["open"] + 1)
 _dash = admin.get("/")
 _i1 = _dash.text.find("Follow-ups pending today")
-_i2 = _dash.text.find("Escalations created")
+_i2 = _dash.text.find("Pending escalations to be resolved")
 _i3 = _dash.text.find("Work completed")
 check("the dashboard has the Escalations box", _i2 > 0)
+check("the CMD board names the column Pending to be resolved", "Pending to be resolved" in admin.get("/cmd?period=all").text)
 check("it sits after Follow-ups pending today and before Work completed", _i1 < _i2 < _i3,
       (_i1, _i2, _i3))
-check("the box says how many were created", f'<div class="n">{_after["created"]}</div><div class="l">Escalations created' in _dash.text)
-check("and how many are resolved / open",
-      f'{_after["resolved"]} resolved · {_after["open"]} still open' in _dash.text)
+check("the box says how many are pending to be resolved", f'<div class="n">{_after["open"]}</div><div class="l">Pending escalations to be resolved' in _dash.text)
+check("and how many were created / resolved",
+      f'{_after["created"]} created · {_after["resolved"]} resolved' in _dash.text)
 check("it opens the escalation report for the same dates",
       f'href="/reports/escalations?date_from={_after["from"]}&amp;date_to={_after["to"]}"' in _dash.text)
-check("a doer's dashboard has no team box", "Escalations created" not in doer.get("/").text)
+check("a doer's dashboard has no team box", "Pending escalations to be resolved" not in doer.get("/").text)
 _cmd = admin.get("/cmd?period=all")
 check("the CMD board has an Escalations section", _cmd.status_code == 200 and "<h2>Escalations</h2>" in _cmd.text)
 check("it shows the whole group's figures",

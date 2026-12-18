@@ -130,14 +130,14 @@
     <div class="mname"></div>
     <div class="mcell"><div class="l">Created</div></div>
     <div class="mcell"><div class="l">Resolved</div></div>
-    <div class="mcell"><div class="l">Still open</div></div>
+    <div class="mcell"><div class="l">Pending to be resolved</div></div>
     <div class="mcell"><div class="l">Resolved %</div></div>
   </div>
   <div class="mrow">
     <div class="mname">Whole group</div>
     {{ cell(esc.created, 'escalated', esc.url) }}
     {{ cell(esc.resolved, 'resolved', esc.url, 'ok' if esc.resolved else '') }}
-    {{ cell(esc.open, 'still open', esc.url, 'bad' if esc.open else '') }}
+    {{ cell(esc.open, 'pending to be resolved', esc.url, 'bad' if esc.open else '') }}
     <div class="mcell">
       <div class="n small">{{ esc.rate }}%</div>
       {{ bar(esc.resolved, esc.created) }}
@@ -150,7 +150,7 @@
     <div class="mname">{{ c.name }}</div>
     {{ cell(c.created, 'escalated', href) }}
     {{ cell(c.resolved, 'resolved', href, 'ok' if c.resolved else '') }}
-    {{ cell(c.open, 'still open', href, 'bad' if c.open else '') }}
+    {{ cell(c.open, 'pending to be resolved', href, 'bad' if c.open else '') }}
     <div class="mcell">
       <div class="n small">{{ c.rate }}%</div>
       {{ bar(c.resolved, c.created) }}
