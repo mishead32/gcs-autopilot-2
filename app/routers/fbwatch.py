@@ -61,7 +61,7 @@ def page(request: Request, user: User = Depends(manager_up),
 def save(wid: int, request: Request, sheet: str = Form(""), tab: str = Form(""),
          to_id: int = Form(0), branch_id: int = Form(0), hours: int = Form(24),
          start_from: str = Form(""), sheet_names: str = Form(""),
-         active: str = Form(""),
+         active: str = Form(""), email_on: str = Form(""),
          user: User = Depends(require_right(Right.MANAGE_USER)),
          db: Session = Depends(get_db)):
     w = _watch(db, user, wid)
@@ -93,6 +93,7 @@ def save(wid: int, request: Request, sheet: str = Form(""), tab: str = Form(""),
     if switching_on:
         w.assigner_id = user.id
     w.active = bool(active)
+    w.email_on = bool(email_on)
     db.commit()
     got = fbwatch.read_watch(db, w)
     flash.set(request, "saved" if got["ok"] else "error",

@@ -34,9 +34,10 @@
     <div class="fb-f"><label>Resolve within (hours)</label><input name="hours" type="number" min="1" max="240" value="{{ w.hours }}"></div>
     <div class="fb-f"><label>Make tasks for tickets escalated from</label>
       <input type="date" name="start_from" value="{{ w.start_from.strftime('%Y-%m-%d') if w.start_from }}">
-      <span class="m">Empty = from the moment you switch it on</span></div>
+      <span class="m">Empty = from the moment you switch it on. For row 66 (Surjit Singh) put 15/12/2026</span></div>
     <div class="fb-f"><label>Older tickets were emailed to</label><input name="sheet_names" value="{{ w.sheet_names or '' }}"></div>
-    <div class="fb-f"><label><input type="checkbox" name="active" {{ 'checked' if w.active }}> Switched on</label></div>
+    <div class="fb-f"><label><input type="checkbox" name="active" {{ 'checked' if w.active }}> Switched on</label>
+      <label><input type="checkbox" name="email_on" {{ 'checked' if w.email_on }}> Also email the person</label></div>
     <div class="acts"><button class="btn">Save and read the sheet</button></div>
   </form>
   {% endif %}
@@ -47,16 +48,17 @@
 
 <div class="card"><strong>Tickets seen</strong> <span class="m">(newest 60)</span>
   <div class="table-wrap"><table class="tbl" style="margin-top:8px">
-  <tr><th>Ticket</th><th>Client</th><th>Overall</th><th>Escalated on</th><th>Escalated to</th><th>Dashboard status</th><th>Autopilot task</th></tr>
+  <tr><th>Ticket</th><th>Client</th><th>Overall</th><th>Escalated on</th><th>Escalated to</th><th>Email</th><th>Dashboard status</th><th>Autopilot task</th></tr>
   {% for t in tickets %}<tr>
     <td><strong>{{ t.ticket_id }}</strong>{% if t.level > 1 %} <span class="m">L{{ t.level }}</span>{% endif %}</td>
     <td>{{ t.client or '—' }}</td><td>{{ t.overall if t.overall is not none else '—' }}</td>
     <td>{{ t.escalated_on.strftime('%d/%m/%Y %I:%M %p') }}</td>
     <td>{{ t.to_name or '—' }}</td>
+    <td>{% if t.mail_status == 'sent' %}sent{% elif t.mail_status %}<span class="overdue">{{ t.mail_status }}</span>{% else %}—{% endif %}</td>
     <td>{{ t.sheet_status or '—' }}</td>
     <td>{% if t.task %}<a href="/tasks/{{ t.task.id }}">{{ t.task.ref or t.task.id }}</a> · {{ t.task.status.value.replace('_', ' ') }}
         {% else %}<span class="m">— (before switch-on)</span>{% endif %}</td>
-  </tr>{% else %}<tr><td colspan="7" class="m">Nothing read yet.</td></tr>{% endfor %}
+  </tr>{% else %}<tr><td colspan="8" class="m">Nothing read yet.</td></tr>{% endfor %}
   </table></div>
 </div>
 {% endblock %}

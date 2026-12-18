@@ -17534,6 +17534,8 @@ with SessionLocal() as _d:
     check("a ticket already past its time gets the full resolution time from now",
           _t901 is not None and _t901.due_at >= _now + _FTD(hours=23))
     check("Overall 2 is high priority", _t901 is not None and _t901.priority.value == "high")
+    check("an escalation email was tried and its result recorded",
+          bool(_rows["SK-FB-2612-901"].mail_status))
     check("the task carries the resolve link",
           _t901 is not None and "/resolve.html?c=spakora&t=SK-FB-2612-901&k=tok901" in (_t901.details or ""))
     check("an older ticket is recorded with no task, to the sheet's names",

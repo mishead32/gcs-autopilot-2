@@ -36,7 +36,7 @@ from sqlalchemy.orm import Session
 from .. import clock
 from ..models import (Branch, FeedbackTicket, FeedbackWatch, Priority, Task,
                       TaskComment, TaskSource, TaskStatus, User)
-from . import notify, sheets
+from . import mail, notify, sheets
 
 READONLY = ["https://www.googleapis.com/auth/spreadsheets.readonly"]
 APP_URL = os.getenv("FEEDBACK_APP_URL",
@@ -252,6 +252,23 @@ def _make_task(db: Session, w: FeedbackWatch, r: dict, level: int,
     return t
 
 
+def _email(w: FeedbackWatch, t: Task, r: dict, level: int) -> str:
+    """Tell the person by email that a feedback task is theirs. Never raises."""
+    doer = t.doer or w.escalate_to
+    to = (doer.email or "").strip() if doer else ""
+    if not mail.valid(to):
+        return "not sent: no valid email address"
+    first = doer.name.split()[0] if doer and doer.name else ""
+    subject = (f"[{'Re-escalated' if level > 1 else 'Escalation'}] {w.label} client feedback "
+               f"{r['ticket_id']} - {r['client'] or 'client'}"
+               + (f", Overall {r['overall']}/5" if r["overall"] is not None else ""))
+    body = (f"Dear {first} Ma'am,\n\n" if first.lower().startswith("santosh") else f"Dear {first},\n\n") \
+        + t.details + (f"\n\nAutopilot task: {t.ref or t.id}, due {t.due_at:%d/%m/%Y %I:%M %p}."
+                       "\n\nThanks & Regards,\nMIS Team.")
+    ok, why = mail.send([to], subject, body)
+    return "sent" if ok else f"not sent: {why}"[:300]
+
+
 def _close_task(db: Session, w: FeedbackWatch, t: Task, r: dict, now: datetime):
     if t.status in (TaskStatus.COMPLETED, TaskStatus.SUBMITTED, TaskStatus.CANCELLED):
         return False
@@ -301,6 +318,8 @@ def sync(db: Session, w: FeedbackWatch, records: list[dict],
                 row.task_id = t.id
                 row.task = t
                 row.to_name = w.escalate_to.name if w.escalate_to else None
+                if w.email_on:
+                    row.mail_status = _email(w, t, r, level)
                 made += 1
         if not row.to_name:
             row.to_name = w.sheet_names or None

@@ -13,6 +13,8 @@ from . import models as _models      # noqa: F401 — registers every table on B
 
 # table -> [(column, SQL type + default)]
 ADDITIONS = {
+    "feedback_watches": [("email_on", "BOOLEAN DEFAULT 1")],
+    "feedback_tickets": [("mail_status", "VARCHAR(300)")],
     "users": [
         ("rights", "TEXT DEFAULT ''"),
         # The other companies somebody covers, on top of their own.

@@ -2717,6 +2717,8 @@ class FeedbackWatch(Base):
     start_from: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     active: Mapped[bool] = mapped_column(Boolean, default=False)
     every_min: Mapped[int] = mapped_column(Integer, default=10)
+    # Also email the person when a task is made for a ticket.
+    email_on: Mapped[bool] = mapped_column(Boolean, default=True)
     last_read_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     last_note: Mapped[str | None] = mapped_column(String(300), nullable=True)
@@ -2749,6 +2751,8 @@ class FeedbackTicket(Base):
     # email list for a ticket recorded before the watch was on.
     to_name: Mapped[str | None] = mapped_column(String(160), nullable=True)
     sheet_status: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    # "sent", or why the escalation email did not go.
+    mail_status: Mapped[str | None] = mapped_column(String(300), nullable=True)
     resolved_on: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     resolved_by: Mapped[str | None] = mapped_column(String(160), nullable=True)
     closed_on: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
