@@ -448,3 +448,77 @@ def flow_start(flow_id: int, body: StartRun,
     return {"run_id": inst.id, "ref": inst.ref, "reference": inst.reference,
             "steps_opened": [_task(t) for t in inst.tasks if t.flow_step
                              and t.flow_step.position == inst.current_position]}
+
+
+# ------------------------------------------------------- productivity -----
+# One call for the Google Sheet "GCS HO productivity report": the follow-up
+# and audit figures for a date window, worked out by the SAME code as
+# Reports -> 4 Follow-ups and Reports -> 5 Audit, so the sheet and the
+# screen can never show two different numbers. Scores come from /scores.
+@router.get("/productivity")
+def productivity(date_from: str, date_to: str,
+                 key: ApiKey = Depends(key_for("scores")),
+                 db: Session = Depends(get_db)):
+    from .reports import (build_filters, _followup_rows, _scoped, _apply_common,
+                          _between, _basis_col, SOURCES, SOURCE_OF, DESKS)
+    from ..models import Followup
+    viewer = key.acting_user
+    if not (viewer.can_see_all_reports or viewer.can_follow_up):
+        raise HTTPException(403, f"{viewer.name}, whom this key acts as, needs the "
+                                 "\u201cSee everyone\u2019s reports\u201d right.")
+    try:
+        datetime.strptime(date_from, "%Y-%m-%d")
+        datetime.strptime(date_to, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(400, "Dates are YYYY-MM-DD.")
+
+    # ---- follow-ups: exactly the Follow-ups report ----
+    f = build_filters(db, viewer, "/reports/followups", date_from, date_to, "", "")
+    fu = _followup_rows(db, viewer, f)
+    ticks = db.scalars(select(Followup).where(
+        Followup.org_id == key.org_id,
+        Followup.day >= fu["start"], Followup.day <= fu["end"])).all()
+    chased_by: dict[str, int] = {}
+    for t in ticks:
+        if t.by:
+            chased_by[t.by.name] = chased_by.get(t.by.name, 0) + 1
+
+    # ---- audits: exactly the Audit report (planned date basis) ----
+    fa = build_filters(db, viewer, "/reports/audit", date_from, date_to, "", "")
+    base = _between(_apply_common(_scoped(viewer, select(Task)), fa),
+                    _basis_col(fa.basis), fa)
+    fields = ("pending", "completed", "waiting", "not_required", "total")
+    grid = {k: {x: 0 for x in fields} for k in SOURCES}
+    for t in db.scalars(base).all():
+        k = SOURCE_OF.get(t.source)
+        if k is None:
+            continue
+        if t.audit_state.value in grid[k]:
+            grid[k][t.audit_state.value] += 1
+        grid[k]["total"] += 1
+    grand = {x: sum(grid[k][x] for k in SOURCES) for x in fields}
+
+    audited = db.scalars(select(Task).where(
+        Task.org_id == key.org_id, Task.audit_state == AuditState.COMPLETED,
+        Task.audited_at >= datetime.combine(fa.date_from, datetime.min.time()),
+        Task.audited_at <= datetime.combine(fa.date_to, datetime.max.time()))).all()
+    audited_by: dict[str, int] = {}
+    for t in audited:
+        who = t.auditor.name if getattr(t, "auditor", None) else "Unknown"
+        audited_by[who] = audited_by.get(who, 0) + 1
+
+    return {
+        "from": fu["start"].isoformat(), "to": fu["end"].isoformat(),
+        "followups": {
+            "desks": {k: {"label": DESKS[k]["label"], **v}
+                      for k, v in fu["totals"].items()},
+            "total": fu["grand"],
+            "chased_by": chased_by,
+        },
+        "audit": {
+            "basis": "planned date",
+            "by_type": {SOURCES[k]["label"]: v for k, v in grid.items()},
+            "total": grand,
+            "audited_in_window_by": audited_by,
+        },
+    }
